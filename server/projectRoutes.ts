@@ -86,11 +86,12 @@ function withStatus(p: Project) {
   return { ...p, missing: missingConfiguration(p) };
 }
 
-function redactSecrets(text: string): string {
+/** Masks common secret formats before anything is sent to the AI. */
+export function redactSecrets(text: string): string {
   return text
     .replace(/-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----/g, '[REDACTED_PRIVATE_KEY]')
     .replace(/\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/g, 'AKIA_REDACTED')
-    .replace(/\b(?:AIza[0-9A-Za-z_-]{30,}|sk-(?:proj-|live-|ant-)?[0-9A-Za-z_-]{20,}|gh[pousr]_[0-9A-Za-z]{20,})\b/g, '[REDACTED_KEY]');
+    .replace(/\b(?:AIza[0-9A-Za-z_-]{30,}|sk-(?:proj-|live-|ant-)?[0-9A-Za-z_-]{20,}|gh[pousr]_[0-9A-Za-z]{20,}|github_pat_[0-9A-Za-z_]{20,})\b/g, '[REDACTED_KEY]');
 }
 
 function projectContext(p: Project): string {

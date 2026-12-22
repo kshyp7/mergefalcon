@@ -198,6 +198,7 @@ MergeFalcon stores a signed-in GitHub browser session and your AI keys on this m
 
 - **Treat `data/` like a password.** Anyone who can read `data/github-browser/` can act as you on GitHub. A fine-grained token is safer, because it only reaches the repositories you choose.
 - **Only set a test command for branches you trust.** It runs their code on your machine, with your permissions.
+- **Git hooks don't run** during a merge, so a pull request can't use them to run its own code.
 - **AI keys and GitHub tokens are encrypted** and never sent back to the browser. The server answers only this machine.
 - **Found a security problem?** Please don't open a public issue. Use **Report a vulnerability** on the repository's Security tab.
 

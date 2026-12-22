@@ -10,13 +10,13 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { prepareTestEnv, type TestServer } from './helpers.ts';
-import { validateResolvedFile, type MergeAi, type PullRequestProvider } from '../server/gitMerge.ts';
+import { stripUrlCredentials, validateResolvedFile, type MergeAi, type PullRequestProvider } from '../server/gitMerge.ts';
 
 prepareTestEnv();
 
 let srv: TestServer;
 let work: string;
-let aiMode: 'combine' | 'markers' | 'keep-target' | 'off' = 'combine';
+let aiMode: 'combine' | 'markers' | 'keep-target' | 'masked' | 'off' = 'combine';
 // Stands in for Settings > GitHub login.
 let githubSignedIn = true;
 // Stands in for the Playwright GitHub window.
@@ -68,6 +68,7 @@ const fakeAi: MergeAi = {
     assert.ok(ctx.conflicted.includes('<<<<<<<'), 'AI gets the conflicted file');
     assert.ok(ctx.projectContext.includes('Tech stack: Node'), 'AI gets the project context');
     if (aiMode === 'markers') return { resolvedContent: ctx.conflicted, explanation: 'kept markers', confidence: 'Low' };
+    if (aiMode === 'masked') return { resolvedContent: 'const key = "[REDACTED_KEY]";\n', explanation: 'kept both', confidence: 'High' };
     if (aiMode === 'keep-target') return { resolvedContent: ctx.target ?? '', explanation: 'target already covers it', confidence: 'High' };
     // Keep both sides: every line from target, then the source lines target doesn't have.
     const t = (ctx.target ?? '').split('\n');
@@ -730,4 +731,102 @@ test('validation checks Python, shell and YAML syntax when the tool is installed
   assert.equal(await check('ok.yml', 'a: 1\nlist:\n  - b\n'), null);
   assert.match((await check('bad.yml', 'a: [1, 2\nb: 3\n')) ?? '', /YAML syntax error/);
   assert.equal(await check('notes.unknown', 'anything <goes>'), null);
+});
+
+// ---------------------------------------------------------------- untrusted pull requests
+
+test('security: git hooks that come from the merged branch never run', async () => {
+  const { project, origin, clone } = makeRepo();
+  const ran = path.join(path.dirname(project), 'hook-ran');
+  sh(clone, 'stash', '-u', '-q');
+  sh(clone, 'checkout', '-q', 'development');
+  sh(clone, 'checkout', '-q', '-b', 'feature/hooks');
+  fs.mkdirSync(path.join(clone, '.hooks'));
+  for (const hook of ['post-checkout', 'pre-merge-commit', 'prepare-commit-msg', 'commit-msg', 'post-merge', 'pre-commit', 'pre-push']) {
+    fs.writeFileSync(path.join(clone, '.hooks', hook), `#!/bin/sh\necho ${hook} >> "${ran}"\n`, { mode: 0o755 });
+  }
+  sh(clone, 'add', '.hooks');
+  sh(clone, 'commit', '-q', '-m', 'hooks');
+  sh(clone, 'push', '-q', 'origin', 'feature/hooks');
+  sh(clone, 'config', 'core.hooksPath', '.hooks');
+
+  const id = await configuredProject(project);
+  const run = await runMerge(id, 'feature/hooks', 'development');
+  assert.equal(run.status, 'succeeded', JSON.stringify(run.steps));
+  assert.match(originFile(origin, 'development', '.hooks/pre-push'), /pre-push/);
+  assert.equal(fs.existsSync(ran), false, 'no hook ran');
+});
+
+test('security: a conflicting symbolic link is refused, and the file it points to is not read or changed', async () => {
+  const { project, clone } = makeRepo();
+  const outside = path.join(path.dirname(project), 'outside.txt');
+  fs.writeFileSync(outside, 'private\n');
+  sh(clone, 'stash', '-u', '-q');
+  const link = (branch: string, from: string, to: string) => {
+    sh(clone, 'checkout', '-q', '-B', branch, from);
+    fs.rmSync(path.join(clone, 'link'), { force: true });
+    fs.symlinkSync(to, path.join(clone, 'link'));
+    sh(clone, 'add', 'link');
+    sh(clone, 'commit', '-q', '-m', `link in ${branch}`);
+    sh(clone, 'push', '-q', 'origin', branch);
+  };
+  link('feature/link', 'development', 'notes.txt');
+  link('development', 'development', outside);
+
+  aiCalls.length = 0;
+  const id = await configuredProject(project);
+  const run = await runMerge(id, 'feature/link', 'development');
+  assert.equal(run.status, 'failed');
+  assert.match(run.results[0].error, /symbolic link/);
+  assert.deepEqual(aiCalls, []);
+  assert.equal(fs.readFileSync(outside, 'utf8'), 'private\n');
+});
+
+test('security: a masked secret is never written into the merged file', async () => {
+  const { project, origin } = makeRepo();
+  const id = await configuredProject(project);
+  const before = originFile(origin, 'development', 'config.js');
+  aiMode = 'masked';
+  const run = await runMerge(id, 'feature/conflict', 'development');
+  aiMode = 'combine';
+  assert.equal(run.status, 'failed');
+  assert.match(run.results[0].error, /hidden from the AI/);
+  assert.equal(originFile(origin, 'development', 'config.js'), before);
+});
+
+test('security: the test command cannot read the key that encrypts saved secrets', async () => {
+  const { project } = makeRepo();
+  const id = await configuredProject(project);
+  await srv.call('PUT', `/api/projects/${id}`, { body: { testCommand: 'test -z "$CONFIG_ENCRYPTION_KEY"' } });
+  const run = await runMerge(id, 'feature/clean', 'development');
+  assert.equal(run.status, 'succeeded', JSON.stringify(run.steps));
+});
+
+test('security: the YAML check never builds the objects a file asks for', async (t) => {
+  try {
+    execFileSync('ruby', ['-v']);
+  } catch {
+    return t.skip('ruby is not installed');
+  }
+  const dir = fs.mkdtempSync(path.join(work, 'yaml-'));
+  // Building this Range raises "bad value for range"; only parsing it is fine.
+  const content = "a: !ruby/range\n  begin: 1\n  end: x\n  excl: false\n";
+  fs.writeFileSync(path.join(dir, 'a.yml'), content);
+  assert.equal(await validateResolvedFile(dir, 'a.yml', content), null);
+});
+
+test('security: credentials in a remote URL are not shown', async () => {
+  assert.equal(stripUrlCredentials('fatal: https://me:secret@github.com/a/b.git/ not found'), 'fatal: https://github.com/a/b.git/ not found');
+  assert.equal(stripUrlCredentials('git@github.com:a/b.git'), 'git@github.com:a/b.git');
+  const { project, clone } = makeRepo();
+  sh(clone, 'remote', 'set-url', 'origin', 'https://me:secret@github.com/a/b.git');
+  const id = (await srv.call('POST', '/api/projects', { body: { name: 'Token', path: project } })).body.project.id;
+  const repos = await srv.call('GET', `/api/projects/${id}/repositories`);
+  assert.equal(repos.body.repositories[0].remoteUrl, 'https://github.com/a/b.git');
+});
+
+test('security: GitHub, AWS and AI keys are masked before the AI sees them', async () => {
+  const { redactSecrets } = await import('../server/projectRoutes.ts');
+  const secrets = [`github_pat_${'A1b2_'.repeat(8)}Z`, `ghp_${'a1B2'.repeat(9)}`, `AKIA${'A1B2'.repeat(4)}`, `AIza${'a1B2'.repeat(9)}`];
+  for (const s of secrets) assert.equal(redactSecrets(`key = "${s}"`).includes(s), false, s.slice(0, 11));
 });

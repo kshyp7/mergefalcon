@@ -23,6 +23,8 @@ export const MAX_CONFLICT_FILES = 25;
 const MAX_CONFLICT_FILE_CHARS = 60_000;
 const MAX_DIFF_CHARS = 16_000;
 const MAX_REVIEW_DIFF_CHARS = 60_000;
+/** What redactSecrets puts in place of a secret. */
+const MASKED_SECRET_RE = /\[REDACTED_(?:PRIVATE_KEY|KEY)\]|AKIA_REDACTED/g;
 const CONFLICT_MARKER_RE = /^(<{7}( |$)|={7}$|>{7}( |$)|\|{7}( |$))/m;
 
 // ---------------------------------------------------------------- git plumbing
@@ -33,21 +35,39 @@ export interface GitResult {
   stderr: string;
 }
 
+/** Environment for git and the test command: the key that encrypts saved secrets stays in this process. */
+function childEnv(extra: Record<string, string>): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = { ...process.env, ...extra };
+  delete env['CONFIG_ENCRYPTION_KEY'];
+  return env;
+}
+
+/** Hides credentials saved inside a URL, e.g. https://user:token@github.com/… */
+export function stripUrlCredentials(text: string): string {
+  return text.replace(/(https?:\/\/)[^/\s@]+@/gi, '$1');
+}
+
+/**
+ * Git hooks are always off. With core.hooksPath inside the repository (husky and similar), the
+ * hooks come from the branch being merged, so a pull request could run its own code here.
+ */
+const NO_HOOKS = ['-c', 'core.hooksPath=/dev/null'];
+
 export function git(cwd: string, args: string[], opts: { timeoutMs?: number } = {}): Promise<GitResult> {
   return new Promise((resolve) => {
     execFile(
       'git',
-      args,
+      [...NO_HOOKS, ...args],
       {
         cwd,
         timeout: opts.timeoutMs ?? 120_000,
         maxBuffer: 32 * 1024 * 1024,
         // Never stop to ask for a password or open an editor: fail instead.
-        env: { ...process.env, GIT_TERMINAL_PROMPT: '0', GIT_EDITOR: 'true', GIT_MERGE_AUTOEDIT: 'no' },
+        env: childEnv({ GIT_TERMINAL_PROMPT: '0', GIT_EDITOR: 'true', GIT_MERGE_AUTOEDIT: 'no' }),
       },
       (err, stdout, stderr) => {
         const code = err ? (typeof (err as { code?: unknown }).code === 'number' ? (err as { code: number }).code : 1) : 0;
-        resolve({ code, stdout: String(stdout), stderr: String(stderr) });
+        resolve({ code, stdout: String(stdout), stderr: stripUrlCredentials(String(stderr)) });
       }
     );
   });
@@ -116,7 +136,7 @@ export async function discoverRepositories(projectPath: string): Promise<Discove
     repos.push({
       path: rel,
       name: rel === '.' ? path.basename(projectPath) : rel,
-      remoteUrl: remote.code === 0 ? remote.stdout.trim() : '',
+      remoteUrl: remote.code === 0 ? stripUrlCredentials(remote.stdout.trim()) : '',
     });
   }
   return repos;
@@ -253,6 +273,9 @@ export async function validateResolvedFile(worktree: string, file: string, conte
   return null;
 }
 
+// parse_stream only parses. load_stream would also build the Ruby objects a file asks for (!ruby/object), which can run code.
+const YAML_PARSE = 'YAML.parse_stream(File.read(ARGV[0]))';
+
 /** Syntax checks that need a language tool; skipped when the tool isn't installed. */
 const SYNTAX_CHECKERS: Record<string, { name: string; cmd: string; args: (file: string) => string[] }> = {
   '.py': { name: 'Python', cmd: 'python3', args: (f) => ['-I', '-c', 'import ast,sys; ast.parse(open(sys.argv[1], encoding="utf-8").read(), sys.argv[1])', f] },
@@ -260,8 +283,8 @@ const SYNTAX_CHECKERS: Record<string, { name: string; cmd: string; args: (file: 
   '.rb': { name: 'Ruby', cmd: 'ruby', args: (f) => ['-c', f] },
   '.sh': { name: 'Shell', cmd: 'sh', args: (f) => ['-n', f] },
   '.bash': { name: 'Bash', cmd: 'bash', args: (f) => ['-n', f] },
-  '.yml': { name: 'YAML', cmd: 'ruby', args: (f) => ['-ryaml', '-e', 'YAML.load_stream(File.read(ARGV[0]))', f] },
-  '.yaml': { name: 'YAML', cmd: 'ruby', args: (f) => ['-ryaml', '-e', 'YAML.load_stream(File.read(ARGV[0]))', f] },
+  '.yml': { name: 'YAML', cmd: 'ruby', args: (f) => ['-ryaml', '-e', YAML_PARSE, f] },
+  '.yaml': { name: 'YAML', cmd: 'ruby', args: (f) => ['-ryaml', '-e', YAML_PARSE, f] },
 };
 
 function firstLines(text: string): string {
@@ -445,7 +468,7 @@ async function runTestCommand(worktree: string, command: string, log: Log): Prom
     execFile(
       '/bin/sh',
       ['-c', command],
-      { cwd: worktree, timeout: TEST_TIMEOUT_MS, maxBuffer: 16 * 1024 * 1024, env: { ...process.env, CI: '1', GIT_TERMINAL_PROMPT: '0' } },
+      { cwd: worktree, timeout: TEST_TIMEOUT_MS, maxBuffer: 16 * 1024 * 1024, env: childEnv({ CI: '1', GIT_TERMINAL_PROMPT: '0' }) },
       (err, stdout, stderr) => {
         const e = err as (Error & { code?: unknown; killed?: boolean }) | null;
         resolve({
@@ -547,6 +570,10 @@ export async function mergeRepository(p: MergeRepoParams): Promise<RepoMergeResu
 
       const mergeBase = (await git(worktree, ['merge-base', tgt, src])).stdout.trim();
       for (const file of unmerged) {
+        // Reading or writing a link would follow it, possibly to a file outside the repository.
+        if (!fs.lstatSync(path.join(worktree, file)).isFile()) {
+          throw new Error(`${file} is a symbolic link or submodule, not a regular file; resolve it by hand.`);
+        }
         const conflicted = fs.readFileSync(path.join(worktree, file), 'utf8');
         if (conflicted.includes('\0')) throw new Error(`${file} is a binary file; resolve it by hand.`);
         if (conflicted.length > MAX_CONFLICT_FILE_CHARS) throw new Error(`${file} is too large to resolve automatically.`);
@@ -562,6 +589,8 @@ export async function mergeRepository(p: MergeRepoParams): Promise<RepoMergeResu
           projectContext: p.projectContext,
         });
         let content = resolution.resolvedContent;
+        const masked = content.match(MASKED_SECRET_RE)?.find((m) => !ours.includes(m) && !theirs.includes(m));
+        if (masked) throw new Error(`${file} contains a secret that was hidden from the AI, so the AI can't write this file correctly. Resolve it by hand. Nothing was pushed.`);
         if (conflicted.endsWith('\n') && !content.endsWith('\n')) content += '\n';
         fs.writeFileSync(path.join(worktree, file), content);
         const problem = await validateResolvedFile(worktree, file, content);

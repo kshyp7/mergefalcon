@@ -243,6 +243,10 @@ export async function createApp(
     const vite = await createViteServer({
       server: {
         middlewareMode: true,
+        // Only the frontend's own files. Vite would otherwise serve the whole project folder,
+        // including data/ (the database and the saved GitHub session), and to any localhost page.
+        cors: false,
+        fs: { strict: true, allow: ['src', 'public', 'node_modules', 'index.html'].map((p) => path.join(__dirname, p)) },
         // Live-reload socket on this machine only (Vite would otherwise listen on every interface).
         hmr: process.env['DISABLE_HMR'] === 'true' ? false : { host: '127.0.0.1' },
       },
