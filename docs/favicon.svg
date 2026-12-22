@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <title>MergeFalcon</title>
+  <rect width="64" height="64" rx="15" fill="#0B3B39"/>
+  <path d="M5 9C22 10 32 20 32 37V51C15 46 5 31 5 9Z" fill="#FF6B4A"/>
+  <path d="M59 9C42 10 32 20 32 37V51C49 46 59 31 59 9Z" fill="#8FD0FF"/>
+  <path d="M32 33C38 37 41 42 41 47 39 53 36 57 32 61 28 57 25 53 23 47 23 42 26 37 32 33Z" fill="#FFB627" stroke="#0B3B39" stroke-width="3" stroke-linejoin="round"/>
+</svg>
