@@ -1,0 +1,17 @@
+node_modules/
+build/
+dist/
+coverage/
+.DS_Store
+*.log
+.env*
+!.env.example
+public/downloads/*.zip
+data/
+*.db
+*.db-wal
+*.db-shm
+*.pdf
+*.zip
+.claude/
+CLAUDE.md

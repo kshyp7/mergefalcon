@@ -1,0 +1,226 @@
+@import "tailwindcss";
+@import "@fontsource-variable/anybody/wdth.css";
+@import "@fontsource-variable/schibsted-grotesk/index.css";
+@import "@fontsource-variable/jetbrains-mono/index.css";
+
+/*
+  The same world as docs/index.html: dark green ground, amber for anything you can act on,
+  and threads for everything that gets merged. Colours are roles, not hues, so .lit can swap them.
+*/
+@theme {
+  --font-display: "Anybody Variable", "Arial Black", system-ui, sans-serif;
+  --font-sans: "Schibsted Grotesk Variable", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-mono: "JetBrains Mono Variable", ui-monospace, SFMono-Regular, Menlo, monospace;
+
+  --color-ground: #0b3b39;
+  --color-panel: #082e2d;
+  --color-raise: #134b48;
+  --color-ink: #eaf6ef;
+  --color-soft: #a9cbc1;
+  --color-line: #2a5f5a;
+  --color-edge: #5a918a;
+  --color-act: #ffb627;
+  --color-on-act: #0b2e2c;
+  --color-ok: #7be0b5;
+  --color-bad: #ff8b95;
+  --color-warn: #ffd27a;
+
+  --text-xs: 0.8125rem;
+  --text-xs--line-height: 1.5;
+  --text-sm: 0.9375rem;
+  --text-sm--line-height: 1.5;
+
+  --animate-rise: rise 0.45s cubic-bezier(0.2, 0.7, 0.2, 1) both;
+  --animate-pop: pop 0.22s cubic-bezier(0.2, 0.8, 0.2, 1) both;
+  --animate-fade: fade 0.2s ease-out both;
+  --animate-flood: flood 0.55s cubic-bezier(0.2, 0.7, 0.2, 1) both;
+}
+
+/* Merged for real: the lights come on. */
+.lit {
+  --color-ground: #ffb627;
+  --color-panel: #ffc95c;
+  --color-raise: #ffd98a;
+  --color-ink: #0b2e2c;
+  --color-soft: #2b4a3c;
+  --color-line: #c98500;
+  --color-edge: #7a5200;
+  --color-act: #0b3b39;
+  --color-on-act: #fff3d6;
+  --color-ok: #0b5b45;
+  --color-bad: #a30f2d;
+  --color-warn: #6b3f00;
+  color-scheme: light;
+}
+
+@keyframes rise {
+  from { opacity: 0; transform: translateY(10px); }
+}
+@keyframes pop {
+  from { opacity: 0; transform: translateY(8px) scale(0.98); }
+}
+@keyframes fade {
+  from { opacity: 0; }
+}
+/* A stage spreads out from where you clicked, like the light from the cord. */
+@keyframes flood {
+  from { clip-path: circle(0 at var(--ox, 50%) var(--oy, 50%)); }
+  to { clip-path: circle(150vmax at var(--ox, 50%) var(--oy, 50%)); }
+}
+
+@layer base {
+  html {
+    font-family: var(--font-sans);
+    font-weight: 500;
+    color: var(--color-ink);
+    background: var(--color-ground);
+    color-scheme: dark;
+    accent-color: var(--color-act);
+    -webkit-text-size-adjust: 100%;
+  }
+  body {
+    overflow-x: hidden;
+  }
+  h1, h2, h3 {
+    font-family: var(--font-display);
+    font-weight: 850;
+    text-wrap: balance;
+    letter-spacing: -0.02em;
+    line-height: 0.95;
+  }
+  code, pre, kbd, samp {
+    font-family: var(--font-mono);
+  }
+  fieldset {
+    min-width: 0;
+  }
+  code {
+    overflow-wrap: anywhere;
+  }
+  strong {
+    font-weight: 700;
+  }
+  button:not(:disabled), select:not(:disabled), a[href], summary {
+    cursor: pointer;
+  }
+  :focus-visible {
+    outline: 3px solid var(--color-act);
+    outline-offset: 3px;
+  }
+  ::selection {
+    background: var(--color-act);
+    color: var(--color-on-act);
+  }
+  ::placeholder {
+    color: color-mix(in srgb, var(--color-soft) 80%, transparent);
+    opacity: 1;
+  }
+}
+
+@layer components {
+  .btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.5rem;
+    min-height: 44px;
+    padding: 0.55rem 1.35rem;
+    border: 2px solid var(--color-act);
+    border-radius: 99px;
+    background: var(--color-act);
+    color: var(--color-on-act);
+    font-weight: 700;
+    line-height: 1.2;
+    transition: transform 0.15s;
+  }
+  .btn:hover:not(:disabled) { transform: translateY(2px); }
+  .btn:active:not(:disabled) { transform: translateY(5px); }
+  .btn:disabled { opacity: 0.45; cursor: not-allowed; }
+  .btn-quiet {
+    background: var(--color-ground);
+    border-color: var(--color-edge);
+    color: var(--color-ink);
+  }
+  .see {
+    font-weight: 700;
+    text-decoration: underline;
+    text-underline-offset: 0.25em;
+    text-decoration-thickness: 2px;
+  }
+  .see:hover:not(:disabled) { color: var(--color-act); }
+  .see:disabled { opacity: 0.45; }
+
+  .field {
+    width: 100%;
+    min-height: 46px;
+    border: 2px solid var(--color-edge);
+    border-radius: 14px;
+    background: var(--color-panel);
+    padding: 0.55rem 0.95rem;
+    color: var(--color-ink);
+    transition: border-color 0.15s;
+  }
+  select.field {
+    appearance: none;
+    padding-right: 2.6rem;
+    background: var(--color-panel) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='9' fill='none' stroke='%23A9CBC1' stroke-width='2.5' stroke-linecap='round'%3E%3Cpath d='m2 2 5 5 5-5'/%3E%3C/svg%3E") no-repeat right 1rem center;
+  }
+  .field:focus { outline: none; border-color: var(--color-act); }
+
+  .handle {
+    display: grid;
+    place-items: center;
+    width: 7rem;
+    height: 7rem;
+    border: 9px solid var(--color-act);
+    border-radius: 50%;
+    background: var(--color-ground);
+    color: var(--color-act);
+    font: 850 1.15rem/1 var(--font-display);
+    touch-action: none;
+    user-select: none;
+    -webkit-user-select: none;
+    cursor: grab;
+    transform: translateY(var(--pull, 0px));
+  }
+  .handle:active { cursor: grabbing; }
+  .handle:disabled, .handle[data-idle] {
+    border-color: var(--color-edge);
+    color: var(--color-soft);
+    cursor: default;
+  }
+
+  /* A strand beside a line of text: which side a change came from. */
+  .strand { box-shadow: inset 5px 0 var(--strand, var(--color-act)); }
+}
+
+/* Loom layers: threads behind, words, threads in front. */
+.loom { position: relative; isolation: isolate; }
+.loom > canvas { position: absolute; left: 0; top: 0; pointer-events: none; }
+.loom > canvas[data-layer="back"] { z-index: 0; }
+.loom > canvas[data-layer="front"] { z-index: 2; }
+.loom > .loom-words { position: relative; z-index: 1; }
+
+::view-transition-old(root), ::view-transition-new(root) {
+  animation: none;
+  mix-blend-mode: normal;
+}
+
+.code-scroll { scrollbar-width: thin; scrollbar-color: var(--color-edge) transparent; }
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+
+/* A page with its rope in the gutter. */
+.page-gutter {
+  display: grid;
+  grid-template-columns: clamp(22px, 5vw, 72px) minmax(0, 1fr);
+  gap: clamp(20px, 5vw, 84px);
+  padding-inline: clamp(16px, 5vw, 84px);
+}
+.gutter { position: relative; }

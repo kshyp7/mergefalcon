@@ -1,0 +1,293 @@
+import { GoogleGenAI } from '@google/genai';
+import {
+  getActiveAiProviderInternal,
+  type AiProviderType,
+  type InternalAiProviderConfig,
+} from './appStore.ts';
+import { pinnedFetch, resolveAllowedHost } from './netGuard.ts';
+
+function extractJsonObject(raw: string | undefined): Record<string, unknown> {
+  if (!raw || !raw.trim()) {
+    throw new Error('AI returned an empty response. Please try again.');
+  }
+  const cleaned = raw
+    .trim()
+    .replace(/^```json\s*/i, '')
+    .replace(/^```\s*/i, '')
+    .replace(/```\s*$/i, '')
+    .trim();
+  const start = cleaned.indexOf('{');
+  const end = cleaned.lastIndexOf('}');
+  const candidate =
+    start !== -1 && end > start ? cleaned.slice(start, end + 1) : cleaned;
+  return JSON.parse(candidate) as Record<string, unknown>;
+}
+
+/**
+ * Syntax check plus a resolved-IP SSRF check (netGuard.ts). Private hosts such as a local
+ * Ollama server must be listed in AI_ALLOWED_PRIVATE_HOSTS.
+ */
+export async function assertAiBaseUrlAllowed(urlStr: string): Promise<string> {
+  return (await resolveAiBaseUrl(urlStr)).base;
+}
+
+/** Like assertAiBaseUrlAllowed, but also returns the checked IP to pin the request to. */
+export async function resolveAiBaseUrl(urlStr: string): Promise<{ base: string; address: string }> {
+  const base = validateCustomBaseUrl(urlStr);
+  if (!base) return { base, address: '' };
+  const { address } = await resolveAllowedHost(new URL(base).hostname, {
+    allowlistEnv: 'AI_ALLOWED_PRIVATE_HOSTS',
+    purpose: 'AI base URL',
+  });
+  return { base, address };
+}
+
+export function validateCustomBaseUrl(urlStr: string): string {
+  const trimmed = urlStr.trim().replace(/\/+$/, '');
+  if (!trimmed) return '';
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    const err = new Error('Base URL must be a valid URL (e.g., https://api.openai.com/v1).') as Error & {
+      status?: number;
+    };
+    err.status = 400;
+    throw err;
+  }
+  if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+    const err = new Error('Base URL must use https:// or http://.') as Error & {
+      status?: number;
+    };
+    err.status = 400;
+    throw err;
+  }
+  if (parsed.username || parsed.password) {
+    const err = new Error('Base URL must not contain credentials.') as Error & { status?: number };
+    err.status = 400;
+    throw err;
+  }
+  return parsed.toString().replace(/\/+$/, '');
+}
+
+function getEffectiveProvider(): InternalAiProviderConfig {
+  const active = getActiveAiProviderInternal();
+  if (active && active.apiKey && active.model) {
+    return active;
+  }
+  const err = new Error(
+    'No AI provider is configured yet. Open Settings and add an AI provider, model name, and API key.'
+  ) as Error & { status?: number };
+  err.status = 428;
+  throw err;
+}
+
+export function getActiveAiStatus(): {
+  configured: boolean;
+  provider: AiProviderType | null;
+  label: string | null;
+  model: string | null;
+} {
+  try {
+    const active = getActiveAiProviderInternal();
+    if (!active || !active.apiKey || !active.model) {
+      return { configured: false, provider: null, label: null, model: null };
+    }
+    return {
+      configured: true,
+      provider: active.provider,
+      label: active.label,
+      model: active.model,
+    };
+  } catch {
+    return { configured: false, provider: null, label: null, model: null };
+  }
+}
+
+async function callOpenAiCompatible(
+  cfg: InternalAiProviderConfig,
+  systemInstruction: string,
+  userPrompt: string,
+  schema: Record<string, unknown>
+): Promise<Record<string, unknown>> {
+  const custom = cfg.provider === 'openai' ? null : await resolveAiBaseUrl(cfg.baseUrl);
+  const base = custom ? custom.base : 'https://api.openai.com/v1';
+  if (!base) {
+    const err = new Error('Base URL is required for OpenAI-compatible providers.') as Error & {
+      status?: number;
+    };
+    err.status = 400;
+    throw err;
+  }
+
+  const schemaPrompt = `${systemInstruction}\n\nReturn ONLY a valid JSON object matching this JSON Schema (no markdown fences, no prose):\n${JSON.stringify(schema)}`;
+
+  const requestInit = {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${cfg.apiKey}`,
+    },
+    body: JSON.stringify({
+      model: cfg.model,
+      messages: [
+        { role: 'system', content: schemaPrompt },
+        { role: 'user', content: userPrompt },
+      ],
+      response_format: { type: 'json_object' },
+      temperature: 0.2,
+    }),
+  };
+  // Custom base URLs connect to the IP that passed the SSRF check (no DNS-rebinding window).
+  // Neither path follows redirects: a 30x could bounce the request (and the API key) elsewhere.
+  const res = custom
+    ? await pinnedFetch(`${base}/chat/completions`, requestInit, custom.address)
+    : await fetch(`${base}/chat/completions`, { ...requestInit, redirect: 'error' });
+
+  const data = (await res.json().catch(() => ({}))) as {
+    choices?: { message?: { content?: string } }[];
+    error?: { message?: string };
+  };
+
+  if (!res.ok) {
+    const err = new Error(
+      data?.error?.message || `AI provider returned HTTP ${res.status}.`
+    ) as Error & { status?: number };
+    // Never pass the provider's 401/403/429 through: the browser would read them as
+    // "your MergeFalcon session ended / your role is not allowed / slow down".
+    err.status = res.status === 400 || res.status === 404 || res.status === 413 ? 400 : 502;
+    if (res.status === 401 || res.status === 403) err.message = `The AI provider rejected the API key (HTTP ${res.status}). Check the key in Settings. ${err.message}`;
+    if (res.status === 429) err.message = `The AI provider is rate limiting or out of quota (HTTP 429). ${err.message}`;
+    throw err;
+  }
+
+  const content = data.choices?.[0]?.message?.content;
+  return extractJsonObject(content);
+}
+
+async function callAnthropic(
+  cfg: InternalAiProviderConfig,
+  systemInstruction: string,
+  userPrompt: string,
+  schema: Record<string, unknown>
+): Promise<Record<string, unknown>> {
+  const schemaPrompt = `${systemInstruction}\n\nReturn ONLY a valid JSON object matching this JSON Schema (no markdown fences, no extra prose):\n${JSON.stringify(schema)}`;
+
+  const res = await fetch('https://api.anthropic.com/v1/messages', {
+    method: 'POST',
+    redirect: 'error',
+    headers: {
+      'Content-Type': 'application/json',
+      'x-api-key': cfg.apiKey,
+      'anthropic-version': '2023-06-01',
+    },
+    body: JSON.stringify({
+      model: cfg.model,
+      max_tokens: 4096,
+      system: schemaPrompt,
+      messages: [{ role: 'user', content: userPrompt }],
+    }),
+  });
+
+  const data = (await res.json().catch(() => ({}))) as {
+    content?: { type?: string; text?: string }[];
+    error?: { message?: string };
+  };
+
+  if (!res.ok) {
+    const err = new Error(
+      data?.error?.message || `Anthropic API returned HTTP ${res.status}.`
+    ) as Error & { status?: number };
+    // Never pass the provider's 401/403/429 through: the browser would read them as
+    // "your MergeFalcon session ended / your role is not allowed / slow down".
+    err.status = res.status === 400 || res.status === 404 || res.status === 413 ? 400 : 502;
+    if (res.status === 401 || res.status === 403) err.message = `The AI provider rejected the API key (HTTP ${res.status}). Check the key in Settings. ${err.message}`;
+    if (res.status === 429) err.message = `The AI provider is rate limiting or out of quota (HTTP 429). ${err.message}`;
+    throw err;
+  }
+
+  const textBlock = (data.content ?? []).find((c) => c.type === 'text')?.text;
+  return extractJsonObject(textBlock);
+}
+
+async function callGemini(
+  cfg: InternalAiProviderConfig,
+  systemInstruction: string,
+  userPrompt: string,
+  schema: Record<string, unknown>,
+  thinkingLevel: 'low' | 'medium' = 'low'
+): Promise<Record<string, unknown>> {
+  const ai = new GoogleGenAI({
+    apiKey: cfg.apiKey,
+    httpOptions: { headers: { 'User-Agent': 'mergefalcon' } },
+  });
+
+  // Use interactions API for Gemini 3+/helium, generateContent for standard user-entered models like gemini-2.5-flash
+  const modelName = cfg.model.trim();
+  if (modelName === 'gemini-helium' || modelName.startsWith('gemini-3')) {
+    const interaction = await ai.interactions.create({
+      model: modelName,
+      input: userPrompt,
+      system_instruction: systemInstruction,
+      store: false,
+      generation_config: { thinking_level: thinkingLevel },
+      response_format: {
+        type: 'text',
+        mime_type: 'application/json',
+        schema,
+      },
+    });
+    return extractJsonObject(interaction.output_text);
+  }
+
+  const response = await ai.models.generateContent({
+    model: modelName,
+    contents: userPrompt,
+    config: {
+      systemInstruction: `${systemInstruction}\n\nReturn ONLY a valid JSON object matching this JSON Schema:\n${JSON.stringify(schema)}`,
+      responseMimeType: 'application/json',
+    },
+  });
+  return extractJsonObject(response.text);
+}
+
+export async function runStructuredAiWithConfig(
+  cfg: InternalAiProviderConfig,
+  systemInstruction: string,
+  userPrompt: string,
+  schema: Record<string, unknown>,
+  thinkingLevel: 'low' | 'medium' = 'low'
+): Promise<Record<string, unknown>> {
+  switch (cfg.provider) {
+    case 'gemini':
+      return callGemini(cfg, systemInstruction, userPrompt, schema, thinkingLevel);
+    case 'openai':
+    case 'openai_compatible':
+      return callOpenAiCompatible(cfg, systemInstruction, userPrompt, schema);
+    case 'anthropic':
+      return callAnthropic(cfg, systemInstruction, userPrompt, schema);
+    default: {
+      const err = new Error(`Unsupported AI provider: ${String(cfg.provider)}`) as Error & {
+        status?: number;
+      };
+      err.status = 400;
+      throw err;
+    }
+  }
+}
+
+export async function runDynamicStructuredAi(
+  systemInstruction: string,
+  userPrompt: string,
+  schema: Record<string, unknown>,
+  thinkingLevel: 'low' | 'medium' = 'low'
+): Promise<Record<string, unknown>> {
+  const cfg = getEffectiveProvider();
+  return runStructuredAiWithConfig(
+    cfg,
+    systemInstruction,
+    userPrompt,
+    schema,
+    thinkingLevel
+  );
+}

@@ -1,0 +1,8 @@
+{
+  "name": "MergeFalcon \u2014 Project playbooks & automated merges",
+  "description": "Local tool for engineering teams: project playbooks and automated git merges, with AI that resolves merge conflicts. Runs only on this machine.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

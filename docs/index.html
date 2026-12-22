@@ -1,0 +1,645 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MergeFalcon: fifteen pull requests, one pull</title>
+<meta name="description" content="MergeFalcon merges a batch of pull requests across your repositories, untangles conflicts with AI, and waits for your approval. Runs on your machine.">
+<meta property="og:title" content="MergeFalcon: fifteen pull requests, one pull">
+<meta property="og:description" content="Merge a batch of pull requests. AI untangles the conflicts. Nothing lands until you pull.">
+<meta property="og:image" content="https://kshyp7.github.io/mergefalcon/media/video-poster.png">
+<meta property="og:url" content="https://kshyp7.github.io/mergefalcon/">
+<meta name="theme-color" content="#0B3B39">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Anybody:wdth,wght@50..150,400..900&family=JetBrains+Mono:wght@400;600&family=Schibsted+Grotesk:wght@400;500;700&display=swap" rel="stylesheet">
+<style>
+/*
+  The page is a merge. Every pull request is a thread, drawn on a canvas in page coordinates.
+  Elements with [data-rope] are the pegs: the bundle runs through each one, so CSS layout steers the rope.
+    data-tw  0 = flat, side by side · 1 = twisted into a rope
+    data-w   thread thickness in px
+*/
+:root {
+  --bg: #0B3B39; --panel: #082E2D; --ink: #EAF6EF; --soft: #A9CBC1; --line: #2A5F5A;
+  --act: #FFB627; --on-act: #0B2E2C; --ok: #7BE0B5; --bad: #FF7A85;
+  --show: "Anybody", "Arial Black", system-ui, sans-serif;
+  --text: "Schibsted Grotesk", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --mono: "JetBrains Mono", ui-monospace, Menlo, Consolas, monospace;
+  --gut: clamp(64px, 11vw, 170px);
+  --side: clamp(20px, 5vw, 80px);
+}
+/* Pulling the cord turns the lights on. */
+:root.lit {
+  --bg: #FFB627; --panel: #FFC95C; --ink: #0B2E2C; --soft: #2B4A3C; --line: #C98500;
+  --act: #0B3B39; --on-act: #FFF3D6; --ok: #0B5B45; --bad: #A30F2D;
+}
+* { box-sizing: border-box; }
+html { background: var(--bg); scroll-behavior: smooth; -webkit-text-size-adjust: 100%; }
+body { margin: 0; position: relative; color: var(--ink); font: 500 clamp(17px, 1.25vw, 20px)/1.5 var(--text); overflow-x: hidden; }
+h1, h2 { font-family: var(--show); font-weight: 850; margin: 0; text-wrap: balance; }
+h2 { font-size: clamp(2.5rem, 6vw, 6rem); line-height: .92; letter-spacing: -.025em; }
+p { margin: 0; max-width: 34ch; text-wrap: pretty; }
+a { color: inherit; text-underline-offset: .2em; }
+button { font: inherit; color: inherit; cursor: pointer; }
+:focus-visible { outline: 3px solid var(--act); outline-offset: 4px; }
+
+/* layers: threads behind · words · threads in front */
+.loom { position: absolute; inset: 0; overflow: hidden; pointer-events: none; }
+.loom canvas { position: absolute; left: 0; top: 0; will-change: transform; }
+#back { z-index: 0; } #front { z-index: 2; }
+main, footer { position: relative; z-index: 1; }
+.clear { background: var(--panel); border-radius: 22px; }
+
+nav { position: fixed; z-index: 5; inset: 16px var(--side) auto; display: flex; gap: 8px; align-items: center; pointer-events: none; }
+nav > * { pointer-events: auto; }
+nav .brand { margin-right: auto; font: 850 1.15rem/1 var(--show); text-decoration: none; }
+nav .brand, nav button { background: var(--bg); padding: 12px 16px; border-radius: 99px; }
+nav button { border: 0; font-size: .95rem; line-height: 1; font-weight: 700; white-space: nowrap; }
+.btn { display: inline-flex; align-items: center; min-height: 44px; padding: 11px 22px; border: 2px solid var(--act); border-radius: 99px; background: var(--act); color: var(--on-act); font-weight: 700; line-height: 1.2; text-decoration: none; white-space: nowrap; transition: transform .15s; }
+.btn:hover { transform: translateY(2px); } .btn:active { transform: translateY(5px); }
+.btn.quiet { background: var(--bg); color: var(--ink); border-color: var(--line); }
+nav .btn { min-height: 40px; padding: 8px 18px; font-size: .95rem; }
+
+/* 1. the threads */
+.hero { position: relative; min-height: 100svh; padding: 176px var(--side) 6vh; display: flex; flex-direction: column; justify-content: space-between; gap: 5vh; }
+.hero .peg { position: absolute; inset: 0 2vw 0; }
+h1 { font-size: min(11.6vw, 23svh); line-height: .86; letter-spacing: -.035em; margin-left: -.04em; }
+h1 span { display: block; white-space: nowrap; }
+#pull-word { display: inline; font-stretch: calc(var(--wd, 100) * 1%); color: var(--act); }
+.hero .foot { display: flex; flex-wrap: wrap; gap: 28px 48px; align-items: flex-end; justify-content: space-between; }
+.hero .say { padding: 24px 28px; display: grid; gap: 20px; }
+.hero .say p { font-size: 1.2em; line-height: 1.4; }
+.row { display: flex; flex-wrap: wrap; gap: 10px; }
+.dial { padding: 22px 26px; display: grid; gap: 8px; width: min(350px, 100%); }
+.dial label { display: flex; justify-content: space-between; font-weight: 700; }
+input[type=range] { width: 100%; height: 32px; margin: 0; accent-color: var(--act); cursor: grab; }
+
+/* scenes */
+.scene { padding: 16vh var(--side); display: grid; align-items: center; gap: 5vw; }
+.copy, .facts, .reel, .start { grid-template-columns: minmax(0, 1fr); }
+.copy { display: grid; gap: 26px; justify-items: start; }
+.see { background: none; border: 0; padding: 10px 0; font-weight: 700; text-decoration: underline; text-underline-offset: .25em; text-decoration-thickness: 2px; }
+
+.queue { grid-template-columns: 1.25fr 1fr; min-height: 100vh; }
+.queue .peg { height: 46vh; width: min(300px, 74%); justify-self: center; }
+
+.knot { grid-template-columns: var(--gut) 1fr 1.1fr; min-height: 110vh; }
+.knot .peg { align-self: stretch; width: 40px; justify-self: center; }
+#tangle { height: min(560px, 66vh); width: 100%; }
+.file { width: min(100%, 520px); background: var(--panel); border-radius: 18px; padding: 20px 22px; font: 400 clamp(13px, 1.05vw, 16px)/1.9 var(--mono); overflow: hidden; }
+.file > div { white-space: pre; border-radius: 6px; padding: 0 8px; margin: 0 -8px; }
+.file .mark { color: var(--bad); max-height: 1.9em; overflow: hidden; transition: max-height .5s, opacity .3s; }
+.file .a, .file .b { border-radius: 0; }
+.file .a { box-shadow: inset 5px 0 #FFF6E0; } .file .b { box-shadow: inset 5px 0 #F7A8C4; }
+.lit .file .a { box-shadow: inset 5px 0 #0B3B39; } .lit .file .b { box-shadow: inset 5px 0 #C2185B; }
+.free .file .mark { max-height: 0; opacity: 0; }
+.verdict { min-height: 3em; }
+
+.hold { grid-template-columns: 1.15fr 1fr; min-height: 110vh; }
+.rings { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: 110px 1fr; }
+.rings .peg { grid-row: 1 / span 3; grid-column: 1; width: 50px; justify-self: center; align-self: stretch; height: auto; min-height: 0; padding: 0; }
+.rings li { grid-column: 2; display: flex; flex-direction: column; justify-content: center; height: 22vh; min-height: 130px; font: 750 clamp(1.3rem, 2.2vw, 2.1rem)/1.1 var(--show); padding-left: 8px; }
+.rings small { font: 500 1rem/1.4 var(--text); color: var(--soft); margin-top: 6px; }
+
+.approve { grid-template-columns: 1fr 150px 1fr; min-height: 120vh; gap: 3vw; align-items: end; padding-bottom: 20vh; }
+.approve .l { text-align: right; justify-self: end; }
+.approve .under { grid-column: 3; }
+.cord { display: grid; justify-items: center; align-self: stretch; grid-row: 1; grid-column: 2; grid-template-rows: 1fr auto; }
+.cord .peg { width: 56px; min-height: 50vh; }
+#handle { width: 128px; height: 128px; border-radius: 50%; border: 10px solid var(--act); background: var(--bg); color: var(--act); font: 850 1.35rem/1 var(--show); touch-action: none; cursor: grab; transform: translateY(var(--pull, 0px)); user-select: none; -webkit-user-select: none; }
+#handle:active { cursor: grabbing; }
+#handle[disabled] { opacity: .45; cursor: not-allowed; }
+
+.gutter { grid-template-columns: var(--gut) 1fr; }
+.gutter .peg { align-self: stretch; width: 30px; justify-self: center; }
+video { display: block; width: 100%; height: auto; border-radius: 22px; background: #07161F; }
+.reel { display: grid; gap: 34px; }
+
+.facts { display: grid; gap: 40px; }
+table { border-collapse: collapse; width: 100%; max-width: 900px; font-size: 1.15em; }
+td, th { text-align: left; padding: 16px 20px 16px 0; border-bottom: 2px solid var(--line); vertical-align: baseline; font-weight: 500; }
+th { font-weight: 700; width: 42%; }
+.two { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 330px), 1fr)); gap: 34px 48px; max-width: 900px; }
+.two b { display: block; font: 750 1.3em/1.2 var(--show); margin-bottom: 6px; }
+
+.start { display: grid; gap: 30px; justify-items: start; }
+.tabs { display: flex; gap: 8px; flex-wrap: wrap; }
+.tabs button { border: 2px solid var(--line); background: var(--bg); border-radius: 99px; padding: 9px 20px; min-height: 44px; font-weight: 700; }
+.tabs button[aria-selected=true] { background: var(--ink); border-color: var(--ink); color: var(--bg); }
+pre { margin: 0; font: 600 clamp(1.05rem, 2.7vw, 2.4rem)/1.5 var(--mono); overflow-x: auto; max-width: 100%; }
+footer { padding: 4vh var(--side) 6vh calc(var(--side) + var(--gut) + 5vw); display: flex; flex-wrap: wrap; gap: 8px 28px; }
+
+dialog { border: 0; padding: 0; background: none; max-width: min(1280px, 94vw); max-height: 92vh; }
+dialog::backdrop { background: rgb(4 22 21 / .86); }
+dialog img { display: block; max-width: 100%; max-height: 84vh; border-radius: 16px; margin: auto; }
+dialog .btn { margin: 14px auto 0; display: flex; }
+
+@media (max-width: 820px) {
+  h1 { font-size: 11.4vw; }
+  .hero { padding-top: 168px; }
+  .hero .say, .dial { padding: 20px; width: 100%; }
+  .scene { padding-block: 11vh; gap: 24px; }
+  .queue { grid-template-columns: 1fr 70px; min-height: 0; }
+  .queue .peg { width: 64px; height: 100%; }
+  .knot { grid-template-columns: 40px 1fr; }
+  .knot .peg { grid-row: 1 / span 2; width: 26px; }
+  #tangle { height: 330px; margin-bottom: 70px; } .knot .copy { grid-column: 2; min-width: 0; }
+  .hold { grid-template-columns: 1fr; } .hold .copy { margin-left: 92px; }
+  .rings { grid-template-columns: 70px 1fr; } .rings li:not(.peg) { padding-left: 22px; }
+  .approve { grid-template-columns: 112px minmax(0, 1fr); grid-template-rows: 1fr auto auto; gap: 0 20px; min-height: 90vh; }
+  .approve .cord { grid-column: 1; grid-row: 1 / span 3; }
+  #handle { width: 112px; height: 112px; }
+  .approve .l, #say-r, .approve .under { grid-column: 2; text-align: left; justify-self: start; }
+  .approve .l { align-self: end; } .approve .under { margin-top: 22px; }
+  .gutter { grid-template-columns: 34px 1fr; } .gutter > :last-child { min-width: 0; }
+  .gutter .peg { width: 22px; }
+  footer { padding-left: calc(var(--side) + 58px); }
+}
+@media (max-width: 480px) {
+  nav { inset-inline: 12px; gap: 2px; } nav .brand, nav button { padding-inline: 8px; } nav .brand { font-size: 1rem; } nav button { font-size: .85rem; } nav .btn { padding-inline: 14px; font-size: .85rem; white-space: nowrap; }
+}
+@media (max-width: 370px) {
+  h2 { font-size: 2.05rem; }
+  .file { padding-inline: 14px; font-size: 12px; }
+}
+/* the light spreads out from the cord */
+::view-transition-old(root), ::view-transition-new(root) { animation: none; mix-blend-mode: normal; }
+@media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } * { transition: none !important; } }
+</style>
+</head>
+<body>
+
+<div class="loom" id="back" aria-hidden="true"><canvas></canvas></div>
+<div class="loom" id="front" aria-hidden="true"><canvas></canvas></div>
+
+<nav aria-label="Main">
+  <a class="brand" href="#top">MergeFalcon</a>
+  <button type="button" id="sound" aria-pressed="false">Sound off</button>
+  <a class="btn" href="#start">Run it</a>
+</nav>
+
+<main id="top">
+  <section class="hero">
+    <div class="peg" data-rope data-tw="0" data-w="9"></div>
+    <h1><span><b id="count-word" style="font-weight:inherit">Fifteen</b></span><span>pull requests.</span><span>One <span id="pull-word">pull.</span></span></h1>
+    <div class="foot">
+      <div class="say clear">
+        <p>MergeFalcon merges them across your repos, untangles conflicts with AI, and waits for your yes.</p>
+        <div class="row"><a class="btn" href="#start">Run the demo</a><a class="btn quiet" href="#film">Watch 75 seconds</a></div>
+      </div>
+      <div class="dial clear">
+        <label for="count"><span>Pull requests</span><output id="count-out" for="count">15</output></label>
+        <input type="range" id="count" min="2" max="30" value="15">
+        <span>Every thread is one. Go on, pluck it.</span>
+      </div>
+    </div>
+  </section>
+
+  <section class="scene queue">
+    <div class="copy">
+      <h2>Line them up.</h2>
+      <p>Tick open pull requests, up to 30 a run, from every repo in the project. They merge in order, each on top of the last. If one fails, stop or skip it.</p>
+      <button type="button" class="see" data-img="07-merge-queue">See the queue</button>
+    </div>
+    <div class="peg" data-rope data-tw="0" data-w="9"></div>
+  </section>
+
+  <section class="scene knot" id="knot">
+    <div class="peg" data-rope data-tw="1" data-w="6"></div>
+    <div id="tangle"></div>
+    <div class="copy">
+      <h2>Two hit the same line.</h2>
+      <p>AI reads both versions, their common ancestor and your project rules, then keeps what each side meant. Every file comes back with its reasoning and a confidence level.</p>
+      <div class="file" role="img" aria-label="settings.json: development adds freeShippingOver, pull request 13 adds maxDiscountPercent"><div class="mark">&lt;&lt;&lt;&lt;&lt;&lt;&lt; development</div><div class="a">"freeShippingOver": 999,</div><div class="mark">=======</div><div class="b">"maxDiscountPercent": 50</div><div class="mark">&gt;&gt;&gt;&gt;&gt;&gt;&gt; #13</div></div>
+      <div class="row"><button type="button" class="btn" id="untangle">Untangle</button><button type="button" class="see" data-img="09-conflict-resolution">See a real one</button></div>
+      <p class="verdict" id="verdict" aria-live="polite"></p>
+    </div>
+  </section>
+
+  <section class="scene hold" id="hold">
+    <div class="copy">
+      <h2>Then it has to hold.</h2>
+      <p id="hold-text" aria-live="polite">Every result passes three rings before you see it.</p>
+      <div class="row"><button type="button" class="btn" id="break" aria-pressed="false">Fail the tests</button><button type="button" class="see" data-img="03-merge-safety">See the settings</button></div>
+    </div>
+    <ul class="rings">
+      <li class="peg" data-rope data-tw="1" data-w="8" aria-hidden="true"></li>
+      <li>No conflict left</li>
+      <li>Syntax<small>JSON and JS always. Python, PHP, Ruby, shell and YAML if installed.</small></li>
+      <li>Your tests<small>Any command you choose, run in every repo</small></li>
+    </ul>
+  </section>
+
+  <section class="scene approve" id="approve">
+    <h2 class="l" id="say-l">Nothing lands</h2>
+    <div class="cord">
+      <div class="peg" id="cord-peg" data-rope data-tw="1" data-w="8"></div>
+      <button type="button" id="handle" aria-describedby="say-under">Pull</button>
+    </div>
+    <h2 id="say-r">until you pull.</h2>
+    <p class="under" id="say-under" aria-live="polite">Merges wait on GitHub as pull requests, so branch protection and CI still apply. Direct push is there if you choose it.</p>
+  </section>
+
+  <section class="scene gutter" id="film">
+    <div class="peg" data-rope data-tw="1" data-w="4"></div>
+    <div class="reel">
+      <h2>Now the real thing.</h2>
+      <video controls preload="metadata" poster="media/video-poster.png" playsinline src="media/mergefalcon-demo.mp4"></video>
+      <p>Also inside: open pull requests in bulk, clean up merged branches, and get AI reviews that post only when you say so. <button type="button" class="see" data-img="10-ai-review">See a review</button></p>
+    </div>
+  </section>
+
+  <section class="scene gutter">
+    <div class="peg" data-rope data-tw="1" data-w="4"></div>
+    <div class="facts">
+      <h2>What the AI sees.</h2>
+      <table>
+        <tr><th scope="row">Clean merge</th><td>Nothing</td></tr>
+        <tr><th scope="row">Conflict</th><td>Those files, their commit messages, your project notes</td></tr>
+        <tr><th scope="row">Review you start</th><td>The diff</td></tr>
+      </table>
+      <div class="two">
+        <p><b>Your AI</b>Gemini, OpenAI, Claude, or a local model, so code can stay home.</p>
+        <p><b>Your machine</b>No cloud, no telemetry. Keys are encrypted; secrets are masked before the AI reads a file.</p>
+        <p><b>Your GitHub</b>Connect with a limited token or a browser sign-in. Never a force push.</p>
+        <p><b>Not yet</b>GitLab, Bitbucket, shared teams. Binary and deleted-file conflicts stay yours.</p>
+      </div>
+    </div>
+  </section>
+
+  <section class="scene gutter" id="start">
+    <div class="peg" data-rope data-tw="1" data-w="4"></div>
+    <div class="start">
+      <h2>Try it. No keys.</h2>
+      <div class="tabs" role="tablist" aria-label="Setup">
+        <button type="button" role="tab" id="tab-demo" aria-controls="code" aria-selected="true">Demo</button>
+        <button type="button" role="tab" id="tab-real" aria-controls="code" aria-selected="false" tabindex="-1">Your repos</button>
+      </div>
+      <pre id="code" role="tabpanel" aria-labelledby="tab-demo" tabindex="0"></pre>
+      <button type="button" class="btn" id="copy">Copy</button>
+      <p id="code-note"></p>
+    </div>
+  </section>
+</main>
+
+<footer>
+  <a href="https://github.com/kshyp7/mergefalcon">GitHub</a><a href="https://github.com/kshyp7/mergefalcon#readme">Read me</a><a href="https://github.com/kshyp7/mergefalcon#security">Security</a><a href="https://github.com/kshyp7/mergefalcon/blob/main/LICENSE">MIT License</a><span>© 2026 Kashyap Trivedi</span>
+</footer>
+
+<dialog id="screen" aria-label="Screenshot"><img alt=""><form method="dialog"><button class="btn">Close</button></form></dialog>
+
+<script>
+(() => {
+  const $ = (id) => document.getElementById(id);
+  const root = document.documentElement;
+  const calm = matchMedia('(prefers-reduced-motion: reduce)');
+  const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
+  const smooth = (t) => { t = clamp(t, 0, 1); return t * t * (3 - 2 * t); };
+  const lerp = (a, b, t) => a + (b - a) * t;
+
+  // ------------------------------------------------------------ state
+  const MAX = 31;                 // 30 pull requests + the development thread
+  const DEV = 30, PR13 = 1;       // the two that conflict
+  const STEP = 10;                // px between thread nodes, down the page
+  const MARGIN = 220;             // canvas drawn beyond the screen, so scrolling never outruns it
+  const COLORS = ['#FF6B4A', '#F7A8C4', '#8FD0FF', '#C9B6FF', '#F04E6E', '#7BE0B5', '#FF9440', '#5AA9E6', '#D4F06A', '#D65DB1', '#2EC4B6', '#FFE08A'];
+  const DEV_COLOR = '#FFF6E0';
+  const S = { n: 15, tangled: 1, knot: 1, broken: false, fray: 0, lit: false, pull: 0, pullV: 0, held: false, cut: 0, wd: 100, wdT: 100 };
+
+  let W = 0, H = 0, dpr = 1, pageH = 0, nodes = 0;
+  let cx, sp, tw, wt;             // bundle centre, spread, twist, thickness at each node
+  let tangle = null, rings = [], lines = [], heroEnd = 0, handleTop = 0, handleX = 0, handleH = 0, heroSpread = 1;
+  const disp = [], vel = [], u = new Float32Array(MAX), len = new Float32Array(MAX);
+  for (let i = 0; i < MAX; i++) u[i] = 1.1;
+
+  const bc = document.querySelector('#back canvas'), fc = document.querySelector('#front canvas');
+  const B = bc.getContext('2d'), F = fc.getContext('2d');
+  let ink = '#fff', act = '#FFB627', bad = '#f77', ok = '#7BE0B5';
+  const readColors = () => {
+    const c = getComputedStyle(root);
+    ink = c.getPropertyValue('--soft').trim(); act = c.getPropertyValue('--act').trim();
+    bad = c.getPropertyValue('--bad').trim(); ok = c.getPropertyValue('--ok').trim();
+  };
+
+  // ------------------------------------------------------------ layout → rope path
+  const box = (el) => { const r = el.getBoundingClientRect(); return { x: r.left, y: r.top + scrollY, w: r.width, h: r.height, cx: r.left + r.width / 2 }; };
+
+  function measure() {
+    W = document.body.clientWidth; H = innerHeight; dpr = Math.min(devicePixelRatio || 1, 2);
+    pageH = document.body.offsetHeight;
+    for (const c of [bc, fc]) {
+      const w = Math.round(W * dpr), h = Math.round((H + 2 * MARGIN) * dpr);
+      if (c.width !== w || c.height !== h) { c.width = w; c.height = h; c.style.width = W + 'px'; c.style.height = H + 2 * MARGIN + 'px'; }
+    }
+    const keys = [];
+    document.querySelectorAll('[data-rope]').forEach((el) => {
+      const b = box(el), k = { cx: b.cx, sp: b.w, tw: +el.dataset.tw, w: +el.dataset.w * (W < 820 ? (el.parentElement.className === 'hero' ? .5 : .72) : 1) };
+      keys.push({ y: b.y, ...k }, { y: b.y + b.h + (el.id === 'cord-peg' ? (W < 820 ? 70 : 260) : 0), ...k });
+    });
+    const hero = box(document.querySelector('.hero'));
+    heroEnd = hero.y + hero.h; heroSpread = keys[0].sp;
+    keys[1].y = heroEnd - 60;
+    nodes = Math.ceil(pageH / STEP) + 2;
+    cx = new Float32Array(nodes); sp = new Float32Array(nodes); tw = new Float32Array(nodes); wt = new Float32Array(nodes);
+    let k = 0;
+    for (let j = 0; j < nodes; j++) {
+      const y = j * STEP;
+      while (k < keys.length - 2 && y > keys[k + 1].y) k++;
+      const a = keys[k], b = keys[k + 1], t = smooth((y - a.y) / Math.max(1, b.y - a.y));
+      cx[j] = lerp(a.cx, b.cx, t); sp[j] = lerp(a.sp, b.sp, t); tw[j] = lerp(a.tw, b.tw, t); wt[j] = lerp(a.w, b.w, t);
+    }
+    for (let i = 0; i < MAX; i++) if (!disp[i] || disp[i].length !== nodes) { disp[i] = new Float32Array(nodes); vel[i] = new Float32Array(nodes); }
+    tangle = box($('tangle'));
+    const peg = box(document.querySelector('.rings .peg'));
+    rings = [...document.querySelectorAll('.rings li:not(.peg)')].map((li) => { const b = box(li); return { x: peg.cx, y: b.y + b.h / 2, r: peg.w / 2 + 16 }; });
+    lines = [...document.querySelectorAll('h1 > span')].map(box);
+    const hb = box($('handle')); handleTop = hb.y - S.pull; handleX = hb.cx; handleH = hb.h;
+    if (!S.cut) S.cut = handleTop;
+    readColors();
+  }
+
+  // Where thread i is at page height y. Writes to P.
+  const P = { x: 0, y: 0, z: 0, w: 0 };
+  function at(i, y, time) {
+    const f = clamp(y / STEP, 0, nodes - 1.001), j = f | 0, t = f - j;
+    const c = lerp(cx[j], cx[j + 1], t), s = lerp(sp[j], sp[j + 1], t), m = lerp(tw[j], tw[j + 1], t), w = lerp(wt[j], wt[j + 1], t);
+    const d = lerp(disp[i][j], disp[i][j + 1], t);
+    const flat = (u[i] - .5) * s;
+    let x = c, z = i * .001;
+    if (m > .001) {
+      const a = u[i] * Math.PI * 2 + y * .017;
+      x += lerp(flat, Math.sin(a) * s * .5, m); z += Math.cos(a) * m;
+    } else x += flat;
+    // sway while hanging loose
+    if (!calm.matches && m < 1) x += Math.sin(time * .0009 + i * 1.7 + y * .0035) * 5 * (1 - m);
+    // a cut rope frays
+    if (S.fray > .01) { const q = 1 - (S.cut - y) / 110; if (q > 0) x += (u[i] - .5) * 150 * q * q * S.fray; }
+    let yy = y;
+    if ((i === DEV || i === PR13) && tangle) {
+      const R = W < 820 ? 80 : 190, top = tangle.y - R, bot = tangle.y + tangle.h + R;
+      if (y > top && y < bot) {
+        const side = i === DEV ? 1 : -1;
+        const q = smooth((y - top) / R) * smooth((bot - y) / R);
+        const p = clamp((y - tangle.y) / tangle.h, 0, 1), win = Math.sin(Math.PI * p) ** 1.6 * S.knot;
+        const A = Math.min(tangle.w * .42, 230), th = p * Math.PI * 2;
+        x = lerp(x, tangle.cx + side * 17 + win * A * (side > 0 ? Math.sin(th * 2.5 + .6) * .8 + Math.sin(th * 4) * .3 : Math.cos(th * 3) * .75 - Math.sin(th * 1.5) * .4), q);
+        yy += win * (side > 0 ? Math.sin(th * 3.5) : Math.cos(th * 3 + 1)) * tangle.h * .19;
+        if (q > .5) { z = 3 + side * Math.sin(th * 7 + 1) * win; P.w = 1; }
+        P.x = x + d; P.y = yy; P.z = z; P.w = lerp(w, W < 820 ? 9 : 13, q);
+        return;
+      }
+    }
+    P.x = x + d; P.y = yy; P.z = z; P.w = w;
+  }
+
+  // ------------------------------------------------------------ drawing
+  function drawRun(ctx, r) {
+    const p = r.p; if (p.length < 4) return;
+    ctx.beginPath(); ctx.moveTo(p[0], p[1]);
+    for (let k = 2; k < p.length - 2; k += 2) ctx.quadraticCurveTo(p[k], p[k + 1], (p[k] + p[k + 2]) / 2, (p[k + 1] + p[k + 3]) / 2);
+    ctx.lineTo(p[p.length - 2], p[p.length - 1]);
+    ctx.lineCap = 'butt'; ctx.lineJoin = 'round';
+    ctx.strokeStyle = 'rgba(3,26,25,.55)'; ctx.lineWidth = r.w + 2.5; ctx.stroke();
+    ctx.lineCap = 'round'; ctx.strokeStyle = r.c; ctx.lineWidth = r.w; ctx.stroke();
+    // the ply of the yarn
+    ctx.lineCap = 'butt'; ctx.setLineDash([r.w * .28, r.w * .5]);
+    ctx.strokeStyle = 'rgba(3,26,25,.2)'; ctx.lineWidth = r.w * .92; ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.strokeStyle = 'rgba(255,255,255,.3)'; ctx.lineWidth = r.w * .18; ctx.stroke();
+  }
+
+  function draw(time) {
+    const top = scrollY - MARGIN, bottom = scrollY + H + MARGIN;
+    for (const [ctx, c] of [[B, bc], [F, fc]]) {
+      ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.clearRect(0, 0, c.width, c.height);
+      ctx.setTransform(dpr, 0, 0, dpr, 0, -top * dpr);
+      c.style.transform = `translate3d(0,${top}px,0)`;
+    }
+    const h1Top = lines[0].y - 8, h1Bot = lines[2].y + lines[2].h + 6;
+
+    // the way ahead, still waiting
+    if (!S.lit) {
+      B.beginPath(); B.setLineDash([2, 14]); B.lineCap = 'round'; B.lineWidth = 4; B.strokeStyle = ink;
+      let on = false;
+      for (let y = Math.max(top, handleTop + handleH + 26); y < Math.min(bottom, pageH - 40); y += STEP) {
+        const j = Math.min(nodes - 1, (y / STEP) | 0); on ? B.lineTo(cx[j], y) : B.moveTo(cx[j], y); on = true;
+      }
+      B.stroke(); B.setLineDash([]);
+    }
+
+    const runs = [], from = Math.max(-20, Math.floor(top / STEP) * STEP);
+    for (let i = 0; i < MAX; i++) {
+      if (len[i] <= 0) continue;
+      const drop = len[i] >= 1 ? Infinity : len[i] * len[i] * (H + MARGIN) * 1.1;
+      const end = Math.min(bottom, S.cut, drop + (scrollY > H ? scrollY - MARGIN : 0));
+      const color = i === DEV ? DEV_COLOR : COLORS[i % COLORS.length];
+      const loops = i === DEV || i === PR13;
+      let cur = null, layer = null;
+      for (let y = from; y <= end + STEP;) {
+        const yy = Math.min(y, end); at(i, Math.max(0, yy), time);
+        let front = 0;
+        if (yy > h1Top && yy < h1Bot) { const row = yy < lines[1].y ? 0 : yy < lines[2].y ? 1 : 2; front = (i * 2 + row + (i >> 1)) % (W < 820 ? 5 : 3) === 0 ? 1 : 0; }
+        const key = front * 100 + Math.round(P.z * 5);
+        if (key !== layer) {
+          if (cur) cur.p.push(P.x, P.y);
+          const back = cur ? cur.p.slice(-4, -2) : [];
+          cur = { p: [...back], w: P.w, c: color, z: P.z, f: front }; layer = key; runs.push(cur);
+        }
+        cur.p.push(P.x, yy < 0 ? yy : P.y);
+        if (yy === end) break;
+        y += loops && tangle && y > tangle.y - 20 && y < tangle.y + tangle.h + 20 ? 3 : STEP;
+      }
+    }
+    // rings: far half behind the rope, near half in front
+    rings.forEach((r, k) => {
+      if (r.y < top - 60 || r.y > bottom + 60) return;
+      const stop = S.broken && k === 2;
+      for (const near of [0, 1]) runs.push({ ring: r, near, z: near ? 9 : -9, c: stop ? bad : S.cut > r.y - 5 ? ok : ink, squeeze: stop ? .62 : 1 });
+    });
+    runs.sort((a, b) => a.z - b.z);
+    for (const r of runs) {
+      if (r.ring) {
+        B.beginPath(); B.ellipse(r.ring.x, r.ring.y, r.ring.r * r.squeeze, 13, 0, r.near ? 0 : Math.PI, r.near ? Math.PI : Math.PI * 2);
+        B.lineWidth = 9; B.lineCap = 'butt'; B.strokeStyle = r.c; B.stroke();
+      } else drawRun(r.f ? F : B, r);
+    }
+    // paper tags on the hanging threads
+    if (scrollY < H) {
+      B.font = `600 ${W < 820 ? 10 : 13}px "JetBrains Mono", monospace`; B.textAlign = 'center'; B.textBaseline = 'middle';
+      for (let i = 0; i < MAX; i++) {
+        if (len[i] < .5) continue;
+        const slot = i === DEV ? S.n : i, y = (W < 820 ? 84 : 86) + (slot % 3) * (W < 820 ? 24 : 26); at(i, y, time);
+        const label = i === DEV ? 'dev' : '#' + (12 + i), w = W < 820 ? 29 : 40, h = W < 820 ? 19 : 23;
+        B.fillStyle = i === DEV ? DEV_COLOR : COLORS[i % COLORS.length];
+        B.beginPath(); B.roundRect(P.x - w / 2, y - h / 2, w, h, 5); B.fill();
+        B.fillStyle = '#0B2E2C'; B.fillText(label, P.x, y + 1);
+      }
+    }
+  }
+
+  // ------------------------------------------------------------ physics
+  function step(dt) {
+    const a = Math.max(1, Math.floor((scrollY - MARGIN) / STEP)), b = Math.min(nodes - 2, Math.ceil((scrollY + H + MARGIN) / STEP));
+    for (let i = 0; i < MAX; i++) {
+      const alive = i === DEV || i < S.n;
+      const target = i === DEV ? (S.n + .5) / (S.n + 1) : (i + .5) / (S.n + 1);
+      if (alive && len[i] === 0) u[i] = target;
+      if (alive) u[i] += (target - u[i]) * .1 * dt;
+      len[i] = clamp(len[i] + (alive ? (calm.matches ? 1 : .02) : -.06) * dt, 0, 1);
+      if (!len[i]) continue;
+      const d = disp[i], v = vel[i];
+      for (let s = 0; s < 3; s++) {
+        for (let j = a; j <= b; j++) v[j] = (v[j] + (d[j - 1] + d[j + 1] - 2 * d[j]) * .32 - d[j] * .006) * .988;
+        for (let j = a; j <= b; j++) d[j] += v[j];
+      }
+    }
+    S.knot += (S.tangled - S.knot) * .055 * dt;
+    S.fray += ((S.broken ? 1 : 0) - S.fray) * .12 * dt;
+    if (!S.held) { S.pullV = (S.pullV - S.pull * .09) * .82; S.pull += S.pullV; if (Math.abs(S.pull) < .05 && Math.abs(S.pullV) < .05) S.pull = S.pullV = 0; }
+    $('handle').style.setProperty('--pull', S.pull.toFixed(1) + 'px');
+    const goal = S.broken ? rings[2].y + 74 : S.lit ? pageH - 30 : handleTop + S.pull + 6;
+    const gap = goal - S.cut;
+    S.cut += Math.abs(gap) < 260 && !S.lit && !S.broken ? gap : gap * (calm.matches ? 1 : .07) * dt;
+    S.wd += (S.wdT - S.wd) * .14 * dt;
+    if (scrollY < H) $('pull-word').style.setProperty('--wd', S.wd.toFixed(1));
+  }
+
+  let last = 0;
+  function frame(now) {
+    const dt = clamp((now - last) / 16.7, .3, 2.2); last = now;
+    step(dt); draw(now);
+    requestAnimationFrame(frame);
+  }
+
+  // ------------------------------------------------------------ plucking, and its sound
+  let audio = null, lastNote = 0;
+  const SCALE = [0, 2, 4, 7, 9];
+  function note(i, force) {
+    if (!audio || performance.now() - lastNote < 28) return; lastNote = performance.now();
+    const k = i === DEV ? 0 : i + 1, f = 130.8 * 2 ** ((SCALE[k % 5] + 12 * Math.floor(k / 5)) / 12);
+    const t = audio.currentTime, o = audio.createOscillator(), g = audio.createGain(), lp = audio.createBiquadFilter();
+    o.type = 'triangle'; o.frequency.value = Math.min(f, 2200); lp.type = 'lowpass';
+    lp.frequency.setValueAtTime(f * 6, t); lp.frequency.exponentialRampToValueAtTime(f * 1.2, t + .5);
+    g.gain.setValueAtTime(.0001, t); g.gain.exponentialRampToValueAtTime(clamp(force / 160, .03, .16), t + .006); g.gain.exponentialRampToValueAtTime(.0001, t + 1.3);
+    o.connect(lp).connect(g).connect(audio.destination); o.start(t); o.stop(t + 1.4);
+  }
+  $('sound').addEventListener('click', async (e) => {
+    if (audio) { audio.close(); audio = null; } else { audio = new (window.AudioContext || window.webkitAudioContext)(); await audio.resume(); note(4, 20); }
+    e.currentTarget.textContent = audio ? 'Sound on' : 'Sound off'; e.currentTarget.setAttribute('aria-pressed', String(!!audio));
+  });
+
+  function pluck(i, y, amount) {
+    const c = Math.round(y / STEP), v = disp[i];
+    for (let k = -9; k <= 9; k++) if (v[c + k] !== undefined) v[c + k] = clamp(v[c + k] + amount * Math.exp(-(k * k) / 14), -70, 70);
+    note(i, Math.abs(amount));
+  }
+  let px = null;
+  addEventListener('pointermove', (e) => {
+    S.wdT = 55 + 95 * clamp(e.clientX / W, 0, 1);
+    const y = e.clientY + scrollY;
+    if (px !== null && Math.abs(e.clientX - px) > .5 && y < S.cut) {
+      for (let i = 0; i < MAX; i++) {
+        if (!len[i]) continue;
+        at(i, y, performance.now());
+        if ((px - P.x) * (e.clientX - P.x) < 0) pluck(i, y, clamp((e.clientX - px) * 1.1, -46, 46));
+      }
+    }
+    px = e.clientX;
+  }, { passive: true });
+  document.addEventListener('pointerleave', () => { px = null; });
+
+  // ------------------------------------------------------------ 1. how many
+  const WORDS = 'Two Three Four Five Six Seven Eight Nine Ten Eleven Twelve Thirteen Fourteen Fifteen Sixteen Seventeen Eighteen Nineteen Twenty Twenty-one Twenty-two Twenty-three Twenty-four Twenty-five Twenty-six Twenty-seven Twenty-eight Twenty-nine Thirty'.split(' ');
+  $('count').addEventListener('input', (e) => {
+    const n = +e.target.value; if (n > S.n) note(n, 14);
+    S.n = n; $('count-word').textContent = WORDS[n - 2]; $('count-out').textContent = n;
+  });
+
+  // ------------------------------------------------------------ 2. the knot
+  function untangle(free) {
+    S.tangled = free ? 0 : 1; $('knot').classList.toggle('free', free);
+    $('untangle').textContent = free ? 'Tangle it again' : 'Untangle';
+    $('verdict').textContent = free ? 'Both kept. Different settings, no clash. High confidence.' : '';
+    if (free) { const y = tangle.y + tangle.h / 2; setTimeout(() => { pluck(DEV, y, 40); pluck(PR13, y, -40); }, 650); }
+  }
+  $('untangle').addEventListener('click', () => untangle(S.tangled === 1));
+  // scrolled on without touching it: the AI does it anyway
+  new IntersectionObserver(([e]) => { if (e.isIntersecting && S.tangled) untangle(true); }, { threshold: .35 }).observe($('hold'));
+
+  // ------------------------------------------------------------ 3. the rings
+  function setBroken(v) {
+    if (v && S.lit) light(false);
+    S.broken = v; $('break').setAttribute('aria-pressed', String(v));
+    $('break').textContent = v ? 'Fix the tests' : 'Fail the tests';
+    $('hold-text').textContent = v ? 'Snapped. Nothing was pushed.' : 'Holding. Now it can reach you.';
+    $('handle').disabled = v; words();
+    if (v) for (let i = 0; i < MAX; i++) if (len[i]) pluck(i, rings[2].y - 40, (i % 2 ? 1 : -1) * 30);
+  }
+  $('break').addEventListener('click', () => setBroken(!S.broken));
+
+  // ------------------------------------------------------------ 4. the cord
+  const UNDER = $('say-under').textContent;
+  function words() {
+    $('say-l').textContent = S.lit ? 'Merged.' : 'Nothing lands';
+    $('say-r').textContent = S.lit ? 'By you.' : S.broken ? 'on red tests.' : 'until you pull.';
+    $('say-under').textContent = S.lit ? 'On GitHub, that pull is your click on Merge.' : UNDER;
+    $('handle').textContent = S.lit ? 'Undo' : 'Pull';
+  }
+  function light(on) {
+    const flip = () => { S.lit = on; root.classList.toggle('lit', on); words(); readColors(); document.querySelector('meta[name=theme-color]').content = on ? '#FFB627' : '#0B3B39'; };
+    const x = handleX, y = handleTop + handleH / 2 + S.pull - scrollY;
+    if (on && audio) [0, 2, 4, 7].forEach((k, q) => setTimeout(() => note(k, 24), q * 70));
+    if (!document.startViewTransition || calm.matches) return flip();
+    const r = Math.hypot(Math.max(x, W - x), Math.max(y, H - y));
+    document.startViewTransition(flip).ready.then(() => {
+      root.animate({ clipPath: [`circle(0px at ${x}px ${y}px)`, `circle(${r}px at ${x}px ${y}px)`] }, { duration: 620, easing: 'cubic-bezier(.2,.7,.2,1)', pseudoElement: '::view-transition-new(root)' });
+    }).catch(() => {});
+  }
+  const handle = $('handle');
+  let startY = 0, moved = false;
+  handle.addEventListener('pointerdown', (e) => { if (handle.disabled) return; S.held = true; moved = false; startY = e.clientY; handle.setPointerCapture(e.pointerId); });
+  handle.addEventListener('pointermove', (e) => {
+    if (!S.held) return;
+    const d = e.clientY - startY; if (Math.abs(d) > 4) moved = true;
+    S.pull = d > 0 ? 190 * (1 - Math.exp(-d / 190)) : d * .15;
+  });
+  const release = () => { if (!S.held) return; S.held = false; if (moved && S.pull > 60) light(!S.lit); };
+  handle.addEventListener('pointerup', release); handle.addEventListener('pointercancel', () => { S.held = false; });
+  // a plain click, or Enter: pull it for them
+  handle.addEventListener('click', () => { if (moved) { moved = false; return; } S.pullV = 34; setTimeout(() => light(!S.lit), 130); });
+
+  // ------------------------------------------------------------ screens, commands
+  const dlg = $('screen'), pic = dlg.querySelector('img');
+  document.querySelectorAll('[data-img]').forEach((b) => b.addEventListener('click', () => { pic.src = `media/${b.dataset.img}.png`; pic.alt = 'MergeFalcon: ' + b.dataset.img.slice(3).replace(/-/g, ' '); dlg.showModal(); }));
+  dlg.addEventListener('click', (e) => { if (e.target === dlg) dlg.close(); });
+
+  const CODE = {
+    demo: ['npm install\nnpm run build\nnpm run demo', 'From the repo folder. Sample repos, stand-in AI, stand-in GitHub. Needs git and Node 22.5+. Tested on macOS.'],
+    real: ['cp .env.example .env\nnpm run setup:browser\nnpm run dev', 'After npm install. In Settings, add your AI key and connect GitHub.'],
+  };
+  const tabs = [$('tab-demo'), $('tab-real')];
+  function show(tab, focus) {
+    tabs.forEach((t) => { const on = t === tab; t.setAttribute('aria-selected', String(on)); t.tabIndex = on ? 0 : -1; });
+    const [code, text] = CODE[tab.id.slice(4)];
+    $('code').textContent = code; $('code').setAttribute('aria-labelledby', tab.id); $('code-note').textContent = text; if (focus) tab.focus();
+  }
+  tabs.forEach((t, k) => { t.addEventListener('click', () => show(t)); t.addEventListener('keydown', (e) => { if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') show(tabs[1 - k], true); }); });
+  show(tabs[0]);
+  $('copy').addEventListener('click', async (e) => {
+    const b = e.currentTarget;
+    try { await navigator.clipboard.writeText($('code').textContent); b.textContent = 'Copied'; }
+    catch { getSelection().selectAllChildren($('code')); b.textContent = 'Selected'; }
+    setTimeout(() => { b.textContent = 'Copy'; }, 1500);
+  });
+
+  // ------------------------------------------------------------ go
+  measure();
+  new ResizeObserver(measure).observe(document.body);
+  addEventListener('resize', measure);
+  document.fonts?.ready.then(measure);
+  requestAnimationFrame(frame);
+})();
+</script>
+</body>
+</html>
