@@ -30,7 +30,7 @@
   "description": "Free, open source tool that merges a batch of GitHub pull requests across repositories, resolves merge conflicts with AI, and waits for your approval. Runs locally.",
   "applicationCategory": "DeveloperApplication",
   "operatingSystem": "macOS, Linux",
-  "softwareRequirements": "Node.js 22.5 or newer, git",
+  "softwareRequirements": "Node.js 22.13 or newer, git",
   "isAccessibleForFree": true,
   "offers": {
     "@type": "Offer",
@@ -654,7 +654,7 @@ dialog .btn { margin: 14px auto 0; display: flex; }
   dlg.addEventListener('click', (e) => { if (e.target === dlg) dlg.close(); });
 
   const CODE = {
-    demo: ['npm install\nnpm run build\nnpm run demo', 'From the repo folder. Sample repos, stand-in AI, stand-in GitHub. Needs git and Node 22.5+. Tested on macOS.'],
+    demo: ['npm install\nnpm run build\nnpm run demo', 'From the repo folder. Sample repos, stand-in AI, stand-in GitHub. Needs git and Node 22.13+. Tested on macOS.'],
     real: ['cp .env.example .env\nnpm run setup:browser\nnpm run dev', 'After npm install. In Settings, add your AI key and connect GitHub.'],
   };
   const tabs = [$('tab-demo'), $('tab-real')];

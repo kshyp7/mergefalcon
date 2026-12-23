@@ -15,7 +15,13 @@ type Route = { page: 'dashboard' } | { page: 'project'; id: string } | { page: '
 function parseHash(hash: string): Route {
   const parts = hash.replace(/^#\/?/, '').split('/').filter(Boolean);
   if (parts[0] === 'settings') return { page: 'settings' };
-  if (parts[0] === 'projects' && parts[1]) return { page: 'project', id: decodeURIComponent(parts[1]) };
+  if (parts[0] === 'projects' && parts[1]) {
+    try {
+      return { page: 'project', id: decodeURIComponent(parts[1]) };
+    } catch {
+      return { page: 'dashboard' }; // a damaged link
+    }
+  }
   return { page: 'dashboard' };
 }
 

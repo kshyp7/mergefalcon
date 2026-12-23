@@ -18,7 +18,7 @@ It runs only on your machine: the server listens on `127.0.0.1` and has no sign-
 
 ## Requirements
 
-- **Node.js 22.5 or newer.** Check with `node -v`. With nvm, run `nvm install` and `nvm use` in this folder (`.nvmrc` pins Node 22).
+- **Node.js 22.13 or newer.** Check with `node -v`. With nvm, run `nvm install` and `nvm use` in this folder (`.nvmrc` pins Node 22).
 - **git** on your PATH, with push access to the repositories you want to merge. MergeFalcon uses your normal git credentials (SSH key or credential helper) and never asks for a password.
 - An **AI provider API key** (OpenAI, Anthropic, Google Gemini, or a local OpenAI-compatible model such as Ollama). Needed to resolve merge conflicts and for AI reviews. See [Where the AI is used](#where-the-ai-is-used).
 - A **GitHub connection**: a fine-grained token, or a one-time browser sign-in in **Settings > GitHub login**. **Required:** Complete Git Merge does not start without it, because every merge opens a pull request. See [GitHub login](#github-login).
@@ -68,7 +68,7 @@ Every action runs over all ticked repositories, one after another. A repository 
 
 Add one or more **sources** and pick the **target** (one of the project's environment branches). A source is a branch name, or a GitHub pull request link such as `https://github.com/acme/shop/pull/12`. Press Enter after each one, or paste several links at once.
 
-**Several sources form a queue.** They are merged in the order listed, each one on top of the previous, so conflicts *between* the pull requests are caught and resolved too. With more than one source, choose what happens when one fails: **Stop the queue** (default; nothing after it is merged) or **Skip it and continue**.
+**Several sources form a queue.** They are merged in the order listed, each one on top of the previous, so conflicts *between* the pull requests are caught and resolved too. In Human approval mode the target doesn't move, so MergeFalcon keeps the stack to itself: merge the pull requests on GitHub in the same order. A pull request with AI-resolved conflicts also contains the sources before it, so merging only that one lands them together. With more than one source, choose what happens when one fails: **Stop the queue** (default; nothing after it is merged) or **Skip it and continue**.
 
 For each source, in each repository:
 
@@ -189,6 +189,7 @@ All values are optional.
 | `CONFIG_ENCRYPTION_KEY` | Encrypts saved AI keys. Keeps them readable after a restart |
 | `AI_ALLOWED_PRIVATE_HOSTS` | Allows a local model such as Ollama (`localhost`) |
 | `PORT` | Server port (default 3000) |
+| `APP_URL` | Only if you open the app under another name than `localhost` |
 
 App data (projects, merge history, AI settings) is stored in `data/mergefalcon.db`, and the GitHub login in `data/github-browser/`. Neither is committed.
 
@@ -204,7 +205,7 @@ MergeFalcon stores a signed-in GitHub browser session and your AI keys on this m
 
 ## Troubleshooting
 
-- **`No such built-in module: node:sqlite`**: your Node is older than 22.5. Run `nvm use` or install Node 22.
+- **`No such built-in module: node:sqlite`**: your Node is older than 22.13. Run `nvm use` or install Node 22.
 - **"Branch … does not exist on origin"**: push the branch first. MergeFalcon merges what is on `origin`, not your local-only branches.
 - **Complete Git Merge is disabled / "Sign in to GitHub first"**: go to **Settings > GitHub login** and sign in, then click **check again** in the popup.
 - **"The MergeFalcon browser is not installed yet"**: run `npm run setup:browser`.

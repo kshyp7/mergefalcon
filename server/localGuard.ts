@@ -16,13 +16,17 @@ import type express from 'express';
 const LOOPBACK_NAMES = new Set(['localhost', '127.0.0.1', '[::1]', '::1']);
 
 export function getAppUrl(): string {
-  const raw = process.env['APP_URL'] || 'http://localhost:3000';
+  const raw = process.env['APP_URL'] || `http://localhost:${process.env['PORT'] || 3000}`;
   return raw.replace(/\/+$/, '');
 }
 
-/** The app's own page, on any loopback name (localhost, 127.0.0.1, [::1]) with the same port. */
-export function isAllowedRequestOrigin(originHeader: string | undefined): boolean {
+/**
+ * The app's own page: the address the request itself was sent to (localGuard has already checked
+ * that Host), or APP_URL on any loopback name (localhost, 127.0.0.1, [::1]) with the same port.
+ */
+export function isAllowedRequestOrigin(originHeader: string | undefined, hostHeader?: string): boolean {
   if (!originHeader) return false;
+  if (hostHeader && isAllowedHostHeader(hostHeader) && originHeader.toLowerCase() === `http://${hostHeader.toLowerCase()}`) return true;
   const expectedOrigin = new URL(getAppUrl()).origin;
   if (originHeader === expectedOrigin) return true;
   const loopback = new Set(['localhost', '127.0.0.1', '[::1]']);
@@ -70,7 +74,7 @@ export function localGuard(req: express.Request, res: express.Response, next: ex
   const lowerPath = req.path.toLowerCase();
   const method = req.method.toUpperCase();
   const isSafeMethod = method === 'GET' || method === 'HEAD' || method === 'OPTIONS';
-  if ((lowerPath.startsWith('/api/') || lowerPath === '/api') && !isSafeMethod && !isAllowedRequestOrigin(req.headers.origin)) {
+  if ((lowerPath.startsWith('/api/') || lowerPath === '/api') && !isSafeMethod && !isAllowedRequestOrigin(req.headers.origin, req.headers.host)) {
     res.status(403).json({ error: 'Forbidden origin' });
     return;
   }

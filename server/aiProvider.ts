@@ -20,7 +20,11 @@ function extractJsonObject(raw: string | undefined): Record<string, unknown> {
   const end = cleaned.lastIndexOf('}');
   const candidate =
     start !== -1 && end > start ? cleaned.slice(start, end + 1) : cleaned;
-  return JSON.parse(candidate) as Record<string, unknown>;
+  try {
+    return JSON.parse(candidate) as Record<string, unknown>;
+  } catch {
+    throw new Error('The AI reply was not valid JSON. Run it again, or try another model.');
+  }
 }
 
 /**
@@ -69,6 +73,8 @@ export function validateCustomBaseUrl(urlStr: string): string {
   }
   return parsed.toString().replace(/\/+$/, '');
 }
+
+const CUT_OFF_MESSAGE = 'The AI reply was cut off at the model\'s output limit. The file is too long for this model: use one with a larger output limit, or resolve it by hand.';
 
 function getEffectiveProvider(): InternalAiProviderConfig {
   const active = getActiveAiProviderInternal();
@@ -145,7 +151,7 @@ async function callOpenAiCompatible(
     : await fetch(`${base}/chat/completions`, { ...requestInit, redirect: 'error' });
 
   const data = (await res.json().catch(() => ({}))) as {
-    choices?: { message?: { content?: string } }[];
+    choices?: { message?: { content?: string }; finish_reason?: string }[];
     error?: { message?: string };
   };
 
@@ -161,8 +167,35 @@ async function callOpenAiCompatible(
     throw err;
   }
 
+  if (data.choices?.[0]?.finish_reason === 'length') throw new Error(CUT_OFF_MESSAGE);
   const content = data.choices?.[0]?.message?.content;
   return extractJsonObject(content);
+}
+
+const CLAUDE_MAX_TOKENS = 32_000;
+
+/** Reads a streamed Claude reply. Streaming keeps long replies from hitting a connection timeout. */
+async function readClaudeStream(res: Response): Promise<{ text: string; stopReason: string | null }> {
+  let text = '';
+  let stopReason: string | null = null;
+  let buffer = '';
+  const decoder = new TextDecoder();
+  const readLine = (line: string) => {
+    if (!line.startsWith('data:')) return;
+    const event = JSON.parse(line.slice(5)) as { type?: string; delta?: { type?: string; text?: string; stop_reason?: string }; error?: { message?: string } };
+    if (event.type === 'error') throw Object.assign(new Error(event.error?.message || 'The Anthropic API stopped mid-reply.'), { status: 502 });
+    if (event.type === 'content_block_delta' && event.delta?.type === 'text_delta') text += event.delta.text ?? '';
+    if (event.type === 'message_delta') stopReason = event.delta?.stop_reason ?? stopReason;
+  };
+  for await (const chunk of res.body as unknown as AsyncIterable<Uint8Array>) {
+    buffer += decoder.decode(chunk, { stream: true });
+    const lines = buffer.split(/\r?\n/);
+    buffer = lines.pop() ?? '';
+    lines.forEach(readLine);
+  }
+  readLine(buffer);
+  if (!stopReason) throw Object.assign(new Error('The connection to the Anthropic API closed before the reply was complete. Run it again.'), { status: 502 });
+  return { text, stopReason };
 }
 
 async function callAnthropic(
@@ -173,7 +206,7 @@ async function callAnthropic(
 ): Promise<Record<string, unknown>> {
   const schemaPrompt = `${systemInstruction}\n\nReturn ONLY a valid JSON object matching this JSON Schema (no markdown fences, no extra prose):\n${JSON.stringify(schema)}`;
 
-  const res = await fetch('https://api.anthropic.com/v1/messages', {
+  const send = (maxTokens: number) => fetch('https://api.anthropic.com/v1/messages', {
     method: 'POST',
     redirect: 'error',
     headers: {
@@ -183,16 +216,22 @@ async function callAnthropic(
     },
     body: JSON.stringify({
       model: cfg.model,
-      max_tokens: 4096,
+      max_tokens: maxTokens,
+      stream: true,
       system: schemaPrompt,
       messages: [{ role: 'user', content: userPrompt }],
     }),
   });
 
-  const data = (await res.json().catch(() => ({}))) as {
-    content?: { type?: string; text?: string }[];
-    error?: { message?: string };
-  };
+  type ErrorBody = { error?: { message?: string } };
+  let res = await send(CLAUDE_MAX_TOKENS);
+  let data: ErrorBody = res.ok ? {} : ((await res.json().catch(() => ({}))) as ErrorBody);
+  // Older models allow less and say how much: "max_tokens: 32000 > 8192, which is the maximum allowed…"
+  const allowed = res.status === 400 ? Number(data.error?.message?.match(/max_tokens: \d+ > (\d+)/)?.[1] ?? 0) : 0;
+  if (allowed > 0) {
+    res = await send(allowed);
+    data = res.ok ? {} : ((await res.json().catch(() => ({}))) as ErrorBody);
+  }
 
   if (!res.ok) {
     const err = new Error(
@@ -206,8 +245,9 @@ async function callAnthropic(
     throw err;
   }
 
-  const textBlock = (data.content ?? []).find((c) => c.type === 'text')?.text;
-  return extractJsonObject(textBlock);
+  const { text, stopReason } = await readClaudeStream(res);
+  if (stopReason === 'max_tokens') throw new Error(CUT_OFF_MESSAGE);
+  return extractJsonObject(text);
 }
 
 async function callGemini(
@@ -248,6 +288,7 @@ async function callGemini(
       responseMimeType: 'application/json',
     },
   });
+  if (response.candidates?.[0]?.finishReason === 'MAX_TOKENS') throw new Error(CUT_OFF_MESSAGE);
   return extractJsonObject(response.text);
 }
 

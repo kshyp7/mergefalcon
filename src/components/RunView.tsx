@@ -5,7 +5,7 @@
 import { useCallback, useEffect, useRef, useState, type ClipboardEvent, type CSSProperties, type KeyboardEvent } from 'react';
 import { AlertTriangle, CheckCircle2, Copy, ExternalLink, GitPullRequest, Info, Loader2, Sparkles, X, XCircle } from 'lucide-react';
 import { api } from '../lib/api.ts';
-import { tagText } from '../lib/format.ts';
+import { sentenceList, tagText } from '../lib/format.ts';
 import { threadColor } from '../lib/loom.ts';
 import type { ActiveAiStatus, MergeRun, MergeStep, PrReview, Project, RepoMergeResult } from '../lib/types.ts';
 import { inputClass, labelClass, secondaryButtonClass } from './Modal.tsx';
@@ -501,6 +501,8 @@ function ResultCard({ run, r }: { run: MergeRun; r: RepoMergeResult }) {
           ) : (
             <>No conflicts. Review and merge {r.prNumber ? `pull request #${r.prNumber}` : 'it'} on GitHub. {target} has not been changed.</>
           )}
+          {r.mergeAfter?.length ? <> Merge {sentenceList(r.mergeAfter)} first.</> : null}
+          {r.includes?.length ? <> It also contains {sentenceList(r.includes)}: merge that first, or merge only this one to land everything together.</> : null}
         </p>
       )}
       {r.error && <p className="mt-2 text-sm text-bad">{r.error}</p>}

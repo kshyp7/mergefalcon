@@ -52,12 +52,14 @@ export function stripUrlCredentials(text: string): string {
  * hooks come from the branch being merged, so a pull request could run its own code here.
  */
 const NO_HOOKS = ['-c', 'core.hooksPath=/dev/null'];
+/** File names as they are (café.txt), not quoted and escaped. */
+const PLAIN_NAMES = ['-c', 'core.quotePath=false'];
 
 export function git(cwd: string, args: string[], opts: { timeoutMs?: number } = {}): Promise<GitResult> {
   return new Promise((resolve) => {
     execFile(
       'git',
-      [...NO_HOOKS, ...args],
+      [...NO_HOOKS, ...PLAIN_NAMES, ...args],
       {
         cwd,
         timeout: opts.timeoutMs ?? 120_000,
@@ -83,9 +85,10 @@ async function gitOk(cwd: string, args: string[], what: string, opts?: { timeout
 
 export function isValidBranchName(branch: string): boolean {
   if (!branch || branch.length > 200) return false;
-  if (branch.startsWith('-') || branch.startsWith('/') || branch.endsWith('/') || branch.endsWith('.lock')) return false;
-  if (branch.includes('..') || branch.includes('//') || branch.includes('@{')) return false;
-  return /^[A-Za-z0-9._/-]+$/.test(branch);
+  if (branch.startsWith('-') || branch.endsWith('.') || branch.includes('..') || branch === '@') return false;
+  if (branch.split('/').some((part) => !part || part.startsWith('.') || part.endsWith('.lock'))) return false;
+  // Letters of any language and the punctuation git allows, except characters that are special to a shell.
+  return /^[\p{L}\p{M}\p{N}._/#+@=%-]+$/u.test(branch);
 }
 
 export function hasConflictMarkers(content: string): boolean {
@@ -194,6 +197,23 @@ export interface OpenPullRequest {
   source: string;
   target: string;
   draft: boolean;
+}
+
+/** GitHub refuses pull request descriptions and comments over 65,536 characters. */
+export const MAX_GITHUB_BODY = 65_000;
+const MAX_DIFF_STAT_CHARS = 8_000;
+
+/** The file list, cut in the middle when a change touches very many files; the totals line is kept. */
+export function shortDiffStat(stat: string): string {
+  if (stat.length <= MAX_DIFF_STAT_CHARS) return stat;
+  const lines = stat.split('\n');
+  const shown: string[] = [];
+  let size = 0;
+  for (const line of lines.slice(0, -1)) {
+    if ((size += line.length + 1) > MAX_DIFF_STAT_CHARS) break;
+    shown.push(line);
+  }
+  return [...shown, ` … and ${lines.length - 1 - shown.length} more files`, lines[lines.length - 1]].join('\n');
 }
 
 function prBody(source: string, target: string, analysis: string, mergingNow: boolean): string {
@@ -398,7 +418,7 @@ async function describeChanges(
   log: Log
 ): Promise<{ commits: string[]; diffStat: string; text: string }> {
   const commits = await subjects(repoPath, `${prep.tgt}..${prep.src}`);
-  const diffStat = (await git(repoPath, ['diff', '--stat', `${prep.tgt}...${prep.src}`])).stdout.trim();
+  const diffStat = shortDiffStat((await git(repoPath, ['diff', '--stat', `${prep.tgt}...${prep.src}`])).stdout.trim());
   log('info', `${commits.length} commit(s). ${diffStat.split('\n').pop()?.trim() ?? ''}`);
   const plain = `${commits.length} commit(s):\n${commits.slice(0, 15).map((c) => `- ${c}`).join('\n')}\n\n${diffStat}`;
   if (!opts.ai || !opts.aiAnalysis) return { commits, diffStat, text: plain };
@@ -435,6 +455,17 @@ function failed(result: RepoMergeResult, e: unknown, log: Log): RepoMergeResult 
 
 // ---------------------------------------------------------------- the merge
 
+/**
+ * A queue in Human approval mode never moves the target, so the merges of earlier sources are kept
+ * here: the next source is merged on top of them, and conflicts between the sources show up.
+ */
+export interface MergeStack {
+  /** The last merge commit; null until a source has been merged. */
+  commit: string | null;
+  /** What to merge first to land `commit`: earlier sources, or the AI-resolved pull request that holds them. */
+  sources: string[];
+}
+
 export interface MergeRepoParams {
   repoPath: string;
   repoLabel: string;
@@ -450,6 +481,8 @@ export interface MergeRepoParams {
    * and pull request for a person to approve and merge on GitHub. 'direct': push the merge to the target.
    */
   mode: MergeMode;
+  /** Human approval queues only: what earlier sources in this run add to the target. */
+  stack?: MergeStack;
   /** Shell command run on the merged result before anything is pushed (e.g. "npm ci && npm test"). */
   testCommand?: string;
   /** GitHub usernames to mention for review on the pull requests MergeFalcon opens. */
@@ -504,6 +537,12 @@ function stamp(): string {
   return new Date().toISOString().replace(/[-:]/g, '').replace(/\..*$/, '').replace('T', '-');
 }
 
+function addToStack(stack: MergeStack | undefined, commit: string, name: string): void {
+  if (!stack) return;
+  stack.commit = commit;
+  stack.sources.push(name);
+}
+
 export async function mergeRepository(p: MergeRepoParams): Promise<RepoMergeResult> {
   const { repoPath, targetBranch: target, log } = p;
   const result = baseResult(p.repoLabel, p.source);
@@ -550,17 +589,26 @@ export async function mergeRepository(p: MergeRepoParams): Promise<RepoMergeResu
 
     // 3. Merge in a throwaway worktree
     worktree = fs.mkdtempSync(path.join(os.tmpdir(), 'mergefalcon-merge-'));
-    await gitOk(repoPath, ['worktree', 'add', '--detach', worktree, tgt], 'Creating a temporary worktree');
+    const stacked = p.mode === 'review' && p.stack?.commit ? p.stack : null;
+    const earlier = stacked ? stacked.sources.join(', ') : '';
+    await gitOk(repoPath, ['worktree', 'add', '--detach', worktree, stacked?.commit ?? tgt], 'Creating a temporary worktree');
     const identity: string[] = [];
     if (!(await git(worktree, ['config', 'user.email'])).stdout.trim()) {
       identity.push('-c', 'user.name=MergeFalcon', '-c', 'user.email=mergefalcon@localhost');
     }
     const message = p.source.kind === 'pr' ? `Merge pull request #${p.source.number} into ${target}` : `Merge branch '${p.source.branch}' into ${target}`;
+    if (stacked && (await git(worktree, ['merge-base', '--is-ancestor', tgt, 'HEAD'])).code !== 0) {
+      // Someone pushed to the target while the queue was running.
+      const catchUp = await git(worktree, [...identity, 'merge', '--no-edit', '-m', `Merge ${target} into the queue`, tgt]);
+      if (catchUp.code !== 0) throw new Error(`${target} changed while this queue ran, and conflicts with ${earlier}. Run the queue again.`);
+    }
+    const base = (await gitOk(worktree, ['rev-parse', 'HEAD'], 'Reading the starting commit')).trim();
     log('info', `Merging ${name} into ${target}`);
+    if (stacked) log('info', `On top of ${earlier}, which came first in this queue`);
     const merge = await git(worktree, [...identity, 'merge', '--no-ff', '--no-edit', '-m', message, src]);
 
     if (merge.code !== 0) {
-      const unmerged = (await git(worktree, ['diff', '--name-only', '--diff-filter=U'])).stdout.split('\n').filter(Boolean);
+      const unmerged = (await git(worktree, ['diff', '--name-only', '--diff-filter=U', '-z'])).stdout.split('\0').filter(Boolean);
       if (unmerged.length === 0) throw new Error(`git merge failed: ${(merge.stderr || merge.stdout).trim()}`);
       log('warning', `${unmerged.length} file(s) conflict: ${unmerged.join(', ')}`);
       if (!p.ai) throw new Error('Conflicts need AI to resolve. Add and activate an AI provider in Settings, then run the merge again.');
@@ -568,7 +616,7 @@ export async function mergeRepository(p: MergeRepoParams): Promise<RepoMergeResu
         throw new Error(`${unmerged.length} conflicting files is more than MergeFalcon resolves automatically (${MAX_CONFLICT_FILES}). Merge this one by hand.`);
       }
 
-      const mergeBase = (await git(worktree, ['merge-base', tgt, src])).stdout.trim();
+      const mergeBase = (await git(worktree, ['merge-base', base, src])).stdout.trim();
       for (const file of unmerged) {
         // Reading or writing a link would follow it, possibly to a file outside the repository.
         if (!fs.lstatSync(path.join(worktree, file)).isFile()) {
@@ -585,7 +633,7 @@ export async function mergeRepository(p: MergeRepoParams): Promise<RepoMergeResu
         const resolution = await p.ai.resolveConflict({
           file, sourceBranch: name, targetBranch: target, conflicted, base, target: ours, source: theirs,
           sourceCommits: await subjects(worktree, `${mergeBase}..${src}`, file),
-          targetCommits: await subjects(worktree, `${mergeBase}..${tgt}`, file),
+          targetCommits: await subjects(worktree, `${mergeBase}..${base}`, file),
           projectContext: p.projectContext,
         });
         let content = resolution.resolvedContent;
@@ -623,14 +671,17 @@ export async function mergeRepository(p: MergeRepoParams): Promise<RepoMergeResu
     }
     if (p.testCommand?.trim()) await runTestCommand(worktree, p.testCommand.trim(), log);
     result.mergeCommit = (await gitOk(worktree, ['rev-parse', 'HEAD'], 'Reading the merge commit')).trim();
+    const inOrder = stacked ? ` Merge ${earlier} first.` : '';
 
     // 5a. Human approval: nothing goes to the target. A person merges on GitHub.
     if (p.mode === 'review') {
       if (result.conflicts.length === 0) {
         result.status = 'awaiting_review';
+        if (stacked) result.mergeAfter = [...stacked.sources];
         log('success', result.prNumber
-          ? `No conflicts. Pull request #${result.prNumber} is ready for your review: merge it on GitHub when you're happy.`
-          : `No conflicts. ${name} merges cleanly into ${target}; merge it in your git host when you're happy.`);
+          ? `No conflicts. Pull request #${result.prNumber} is ready for your review: merge it on GitHub when you're happy.${inOrder}`
+          : `No conflicts. ${name} merges cleanly into ${target}; merge it in your git host when you're happy.${inOrder}`);
+        addToStack(p.stack, result.mergeCommit, name);
         return result;
       }
       const branch = `mergefalcon/${branchSlug(target)}-from-${branchSlug(p.source.kind === 'pr' ? `pr-${p.source.number}` : p.source.branch)}-${stamp()}`;
@@ -647,9 +698,10 @@ export async function mergeRepository(p: MergeRepoParams): Promise<RepoMergeResu
           title: `Merge ${name} into ${target} (conflicts resolved by AI, needs review)`,
           body: [
             `MergeFalcon merged ${result.prUrl ? `${name} (${result.prUrl})` : `\`${name}\``} into \`${target}\` and the AI resolved ${result.conflicts.length} conflicting file(s). **Review the resolutions before merging.** Merging this pull request also completes ${result.prNumber ? `#${result.prNumber}` : 'the original change'}.`,
+            stacked ? `**This also contains ${earlier}**, which came first in the same queue. Merge that first, or merge only this pull request to land everything together.` : '',
             `### AI resolutions\n\n${explain}`,
             p.testCommand?.trim() ? `Test command passed on this result: \`${p.testCommand.trim()}\`` : 'No test command is set for this project, so only syntax checks ran. Run your tests before merging.',
-          ].join('\n\n') + reviewerLine(p.reviewers),
+          ].filter(Boolean).join('\n\n') + reviewerLine(p.reviewers),
           log,
         });
         result.resolutionPrNumber = pr.number;
@@ -659,6 +711,10 @@ export async function mergeRepository(p: MergeRepoParams): Promise<RepoMergeResu
         log('success', `Open a merge request from ${branch} into ${target} in your git host to review and merge it.`);
       }
       result.status = 'awaiting_review';
+      if (stacked) result.includes = [...stacked.sources];
+      // The original pull request still conflicts on GitHub: what comes next waits on the resolved one, which holds everything so far.
+      if (p.stack) p.stack.sources = [];
+      addToStack(p.stack, result.mergeCommit, result.resolutionPrNumber ? `pull request #${result.resolutionPrNumber}` : branch);
       return result;
     }
 
@@ -791,7 +847,7 @@ export async function reviewRepository(p: ReviewParams): Promise<RepoMergeResult
       return result;
     }
     const commits = await subjects(p.repoPath, `${prep.tgt}..${prep.src}`);
-    const diffStat = (await git(p.repoPath, ['diff', '--stat', `${prep.tgt}...${prep.src}`])).stdout.trim();
+    const diffStat = shortDiffStat((await git(p.repoPath, ['diff', '--stat', `${prep.tgt}...${prep.src}`])).stdout.trim());
     const fullDiff = (await git(p.repoPath, ['diff', `${prep.tgt}...${prep.src}`])).stdout;
     const truncated = fullDiff.length > MAX_REVIEW_DIFF_CHARS;
     log('info', `AI is reviewing ${commits.length} commit(s). ${diffStat.split('\n').pop()?.trim() ?? ''}${truncated ? ' (large diff: only the first part is reviewed)' : ''}`);

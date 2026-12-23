@@ -104,6 +104,10 @@ export interface RepoMergeResult {
   prNumber?: number;
   prMerged?: boolean;
   mergeCommit?: string;
+  /** Queue in Human approval mode: merge these on GitHub before this one. */
+  mergeAfter?: string[];
+  /** Queue in Human approval mode: earlier sources the AI-resolved branch already contains. */
+  includes?: string[];
   analysis?: string;
   conflicts: { file: string; explanation: string; confidence: string; kept?: 'both' | 'target' | 'source' }[];
   noFileChanges?: boolean;

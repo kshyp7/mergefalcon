@@ -12,6 +12,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import type { Server } from 'node:http';
+import { fileURLToPath } from 'node:url';
 import type { MergeAi, OpenPullRequest, PullRequestProvider } from '../../server/gitMerge.ts';
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -263,8 +264,9 @@ export async function startDemo(port = 3100): Promise<Demo> {
   });
 
   const app = await createApp({ projectDeps: { mergeAi: demoAi, pullRequests: demoGithub(), githubSignedIn: () => true } });
-  const server: Server = await new Promise((resolve) => {
+  const server: Server = await new Promise((resolve, reject) => {
     const s = app.listen(port, '127.0.0.1', () => resolve(s));
+    s.on('error', reject);
   });
   return {
     url: `http://127.0.0.1:${port}`,
@@ -276,7 +278,7 @@ export async function startDemo(port = 3100): Promise<Demo> {
   };
 }
 
-const isEntryPoint = process.argv[1] && path.resolve(process.argv[1]) === path.resolve(new URL(import.meta.url).pathname);
+const isEntryPoint = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
 if (isEntryPoint) {
   startDemo(Number(process.env['PORT'] ?? 3100))
     .then((d) => {
@@ -287,7 +289,8 @@ if (isEntryPoint) {
       process.on('SIGTERM', stop);
     })
     .catch((e) => {
-      console.error('Could not start the demo:', e);
+      if (e?.code === 'EADDRINUSE') console.error('The demo port is already in use. Stop the other demo, or choose another port: PORT=3101 npm run demo');
+      else console.error('Could not start the demo:', e);
       process.exit(1);
     });
 }

@@ -289,10 +289,6 @@ export function upsertAiProvider(input: {
     }
   }
 
-  if (input.isActive) {
-    db.prepare('UPDATE ai_providers SET is_active = 0').run();
-  }
-
   if (input.id) {
     const existing = db
       .prepare('SELECT * FROM ai_providers WHERE id = ?')
@@ -316,6 +312,7 @@ export function upsertAiProvider(input: {
         ? maskKey(input.apiKey!.trim())
         : String(existing['api_key_mask'] ?? '');
 
+      if (input.isActive) db.prepare('UPDATE ai_providers SET is_active = 0').run();
       db.prepare(
         `UPDATE ai_providers
          SET provider = ?, label = ?, model = ?, base_url = ?, api_key_encrypted = ?, api_key_mask = ?, is_active = ?, updated_at = ?
@@ -399,18 +396,6 @@ export function activateAiProvider(id: string): PublicAiProviderConfig | null {
 
 export function deleteAiProvider(id: string): boolean {
   const db = getAppDb();
-  const existing = db
-    .prepare('SELECT is_active FROM ai_providers WHERE id = ?')
-    .get(id) as { is_active: number } | undefined;
-  if (!existing) return false;
-  db.prepare('DELETE FROM ai_providers WHERE id = ?').run(id);
-  if (existing.is_active) {
-    const fallback = db
-      .prepare('SELECT id FROM ai_providers ORDER BY updated_at DESC LIMIT 1')
-      .get() as { id: string } | undefined;
-    if (fallback) {
-      db.prepare('UPDATE ai_providers SET is_active = 1 WHERE id = ?').run(fallback.id);
-    }
-  }
-  return true;
+  // Another provider is never activated on its own: that would send code somewhere the user didn't choose.
+  return Number(db.prepare('DELETE FROM ai_providers WHERE id = ?').run(id).changes) > 0;
 }

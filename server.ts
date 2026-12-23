@@ -1,6 +1,7 @@
 import 'dotenv/config';
 import express from 'express';
 import fs from 'fs';
+import http from 'http';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import {
@@ -230,6 +231,14 @@ export async function createApp(
     res.status(404).json({ error: 'Not found.' });
   });
 
+  // Errors before a route runs (e.g. a malformed body): JSON, never Express's page with file paths.
+  app.use((err: { status?: number; type?: string }, _req: express.Request, res: express.Response, next: express.NextFunction) => {
+    if (res.headersSent) return next(err);
+    const status = err.status && err.status >= 400 && err.status < 500 ? err.status : 500;
+    if (status === 500) console.error('[MergeFalcon error]', err);
+    res.status(status).json({ error: err.type === 'entity.too.large' ? 'The request is too large.' : status === 500 ? 'Something went wrong.' : 'The request could not be read.' });
+  });
+
   // Mount Vite middleware in dev, or serve static dist in production
   const isProd = process.env['NODE_ENV'] === 'production';
   const distDir = path.resolve(__dirname, 'dist');
@@ -268,15 +277,27 @@ async function startServer(): Promise<void> {
     // There is no sign-in: on a network address anyone on the LAN could start merges.
     throw new Error(`HOST=${HOST} is not allowed. MergeFalcon has no sign-in and only runs on this machine (127.0.0.1).`);
   }
-  const app = await createApp();
-  app.listen(PORT, HOST, () => {
-    console.log(`MergeFalcon is running on this machine only: http://localhost:${PORT}`);
+  // Take the port first: a second copy must stop here, before it touches the runs of the first one.
+  let app: express.Express | null = null;
+  const server = http.createServer((req, res) => {
+    if (app) app(req, res);
+    else res.writeHead(503, { 'Retry-After': '1' }).end('MergeFalcon is starting.');
   });
+  await new Promise<void>((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(PORT, HOST, resolve);
+  });
+  app = await createApp();
+  console.log(`MergeFalcon is running on this machine only: http://localhost:${PORT}`);
 }
 
 const isEntryPoint = process.argv[1] && path.resolve(process.argv[1]) === __filename;
 if (isEntryPoint) {
   startServer().catch((err) => {
+    if (err?.code === 'EADDRINUSE') {
+      console.error(`Port ${PORT} is already in use. MergeFalcon may already be running: open http://localhost:${PORT}, or choose another port, for example PORT=3001 npm run dev`);
+      process.exit(1);
+    }
     console.error('Failed to start MergeFalcon server:', err);
     process.exit(1);
   });

@@ -18,6 +18,7 @@ import {
   reviewRepository,
   sourceLabel,
   type MergeAi,
+  type MergeStack,
   type PullRequestProvider,
   type SourceSpec,
 } from './gitMerge.ts';
@@ -542,7 +543,7 @@ export function registerProjectRoutes(app: express.Express, deps: ProjectRouteDe
     if (missing.length) return fail(res, 400, `Finish the project setup first: ${missing.join(', ')}.`), false;
     if (activeRuns.has(p.id)) return fail(res, 409, 'Something is already running for this project. Wait for it to finish.'), false;
     if (needsGithub && !githubSignedIn()) return fail(res, 412, GITHUB_LOGIN_REQUIRED_MESSAGE), false;
-    if (needsGithub && !deps.pullRequests && isGithubBrowserBusy()) {
+    if (needsGithub && !deps.pullRequests && !hasGithubToken() && isGithubBrowserBusy()) {
       return fail(res, 409, 'The GitHub window is busy (sign-in in progress). Finish signing in, then try again.'), false;
     }
     return true;
@@ -658,11 +659,12 @@ export function registerProjectRoutes(app: express.Express, deps: ProjectRouteDe
     if (!canStart(p, res, true)) return;
 
     const ai = currentAi();
-    const pullRequests = deps.pullRequests ?? browserPullRequests;
+    const pullRequests = pullRequestsIfSignedIn();
     const specs = parsed.specs;
     const mode = effectiveMergeMode(p);
     launch(p, res, { kind: 'merge', sources: specs.map(sourceLabel), targetBranch: target, onFailure }, async (run, logFor) => {
       let allOk = true;
+      const stacks = new Map<string, MergeStack>(p.repositories.map((rel) => [resolveRepoPath(p.path, rel), { commit: null, sources: [] }]));
       logFor('')('info', mode === 'review'
         ? `Human approval mode: nothing is pushed to ${target}. Clean merges wait on their pull request; AI-resolved conflicts get a new pull request for you to review.`
         : p.mergeMode === 'direct'
@@ -675,7 +677,7 @@ export function registerProjectRoutes(app: express.Express, deps: ProjectRouteDe
           mergeRepository({
             repoPath: repo.abs, repoLabel: repo.label, source: spec, targetBranch: target, projectContext: projectContext(p),
             ai, aiAnalysis: p.aiChangeAnalysis, pullRequests, log,
-            mode, testCommand: p.testCommand, reviewers: reviewersOf(p),
+            mode, stack: stacks.get(repo.abs), testCommand: p.testCommand, reviewers: reviewersOf(p),
           })
         );
         allOk &&= ok;
@@ -710,7 +712,7 @@ export function registerProjectRoutes(app: express.Express, deps: ProjectRouteDe
     if (!canStart(p, res, true)) return;
 
     const ai = currentAi();
-    const pullRequests = deps.pullRequests ?? browserPullRequests;
+    const pullRequests = pullRequestsIfSignedIn();
     const targets = [...new Set(items.map((i) => i.target))].join(', ');
     launch(p, res, { kind: 'pull_requests', sources: items.map((i) => i.source), targetBranch: targets }, async (run, logFor) => {
       let allOk = true;

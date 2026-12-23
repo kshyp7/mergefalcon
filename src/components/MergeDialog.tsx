@@ -133,7 +133,7 @@ export function MergeDialog({ project, onClose, onRunUpdate }: MergeDialogProps)
                 readiness.mergeMode === 'review'
                   ? {
                       tone: 'ok',
-                      text: `Human approval: nothing is pushed to ${target}. You review and merge each pull request on GitHub. Queued sources are each checked against ${target} as it is now.`,
+                      text: `Human approval: nothing is pushed to ${target}. You review and merge each pull request on GitHub. ${all.length > 1 ? ' Each source is checked on top of the ones before it, so merge them in this order.' : ''}`,
                     }
                   : { tone: 'warn', text: `Direct push: merges are pushed to ${target} without a human review. Change this in the Environment tab.` },
                 readiness.testCommand

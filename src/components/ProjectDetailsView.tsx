@@ -194,11 +194,14 @@ export function ProjectDetailsView({ projectId, onBack }: ProjectDetailsViewProp
                 );
               })}
             </div>
-            <div role="tabpanel" id={`panel-${tab}`} aria-labelledby={`tab-${tab}`} key={tab} className="mt-10 animate-rise">
-              {tab === 'environment' && <EnvironmentTab project={project} onSave={save} />}
-              {tab === 'teams' && <TeamsTab project={project} onSave={save} />}
-              {tab === 'description' && <DescriptionTab project={project} onSave={save} />}
-            </div>
+            {/* All three stay mounted, so switching tabs keeps text that isn't saved yet. */}
+            {TABS.map((t) => (
+              <div key={t.id} role="tabpanel" id={`panel-${t.id}`} aria-labelledby={`tab-${t.id}`} hidden={tab !== t.id} className="mt-10 animate-rise">
+                {t.id === 'environment' && <EnvironmentTab project={project} onSave={save} />}
+                {t.id === 'teams' && <TeamsTab project={project} onSave={save} />}
+                {t.id === 'description' && <DescriptionTab project={project} onSave={save} />}
+              </div>
+            ))}
           </section>
 
           {runs.length > 0 && (

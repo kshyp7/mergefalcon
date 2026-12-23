@@ -7,7 +7,7 @@
  * The token is stored encrypted (AES-256-GCM) like the AI keys and never sent back to the browser.
  */
 import { deleteAppSecret, getAppSecret, getAppSecretMask, setAppSecret } from './appStore.ts';
-import type { OpenPullRequest, PullRequestProvider } from './gitMerge.ts';
+import { MAX_GITHUB_BODY, type OpenPullRequest, type PullRequestProvider } from './gitMerge.ts';
 
 const SECRET_NAME = 'github_token';
 const TOKEN_RE = /^(github_pat_[A-Za-z0-9_]{20,}|gh[pousr]_[A-Za-z0-9]{20,})$/;
@@ -153,7 +153,7 @@ export const tokenPullRequests: PullRequestProvider = {
       title: p.title,
       head: p.source,
       base: p.target,
-      body: p.body,
+      body: p.body.slice(0, MAX_GITHUB_BODY),
     });
     if (res.status !== 201) throw apiError('open a pull request', res.status, res.data);
     p.log('success', `Opened pull request #${res.data.number}`);
@@ -169,7 +169,7 @@ export const tokenPullRequests: PullRequestProvider = {
   },
   findOpenPullRequest: findOpen,
   async commentOnPullRequest(owner, repo, number, body) {
-    const res = await api<unknown>(requireToken(), 'POST', `/repos/${enc(owner)}/${enc(repo)}/issues/${number}/comments`, { body });
+    const res = await api<unknown>(requireToken(), 'POST', `/repos/${enc(owner)}/${enc(repo)}/issues/${number}/comments`, { body: body.slice(0, MAX_GITHUB_BODY) });
     return res.status === 201;
   },
   async listOpenPullRequests(owner, repo, target) {
