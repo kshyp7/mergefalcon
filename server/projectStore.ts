@@ -45,12 +45,20 @@ export interface MergeStep {
   message: string;
 }
 
+/** What the resolved file changes, as a unified diff; empty when it changes nothing. */
+export interface ResolutionDiff {
+  againstTarget: string;
+  againstSource: string;
+}
+
 export interface ResolvedConflict {
   file: string;
   explanation: string;
   confidence: string;
   /** What the resolved file kept: both sides, or exactly one branch's version. */
   kept?: 'both' | 'target' | 'source';
+  /** Left out of the run list: load the run to see it. */
+  diff?: ResolutionDiff;
 }
 
 export interface ReviewFinding {
@@ -88,6 +96,10 @@ export interface RepoMergeResult {
   prNumber?: number;
   prMerged?: boolean;
   mergeCommit?: string;
+  /** The pull request's own target on GitHub, when it isn't the target of this run. */
+  prTarget?: string;
+  /** Direct push was on, but this one waits for a person: the AI was not confident, or it follows one that waits. */
+  heldForReview?: boolean;
   /** Queue in Human approval mode: merge these on GitHub before this one. */
   mergeAfter?: string[];
   /** Queue in Human approval mode: earlier sources the AI-resolved branch already contains. */
@@ -111,6 +123,8 @@ export interface MergeRun {
   sourceBranch: string;
   targetBranch: string;
   status: MergeRunStatus;
+  /** Stopped by the user before it finished (status is 'failed'). */
+  cancelled?: boolean;
   steps: MergeStep[];
   results: RepoMergeResult[];
   startedAt: string;
@@ -279,7 +293,12 @@ export function listMergeRuns(projectId: string, limit = 20): MergeRun[] {
   const rows = db()
     .prepare('SELECT data_json FROM merge_runs WHERE project_id = ? ORDER BY started_at DESC LIMIT ?')
     .all(projectId, limit) as { data_json: string }[];
-  return rows.map((r) => parseRun(r.data_json));
+  // The list is loaded often and shows no code, so the diffs stay behind.
+  return rows.map((r) => {
+    const run = parseRun(r.data_json);
+    for (const result of run.results) for (const c of result.conflicts) delete c.diff;
+    return run;
+  });
 }
 
 /** Runs left "running" by a server that stopped mid-merge. */

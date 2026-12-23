@@ -15,6 +15,7 @@ import {
 } from './server/appStore.ts';
 import { assertAiBaseUrlAllowed, getActiveAiStatus, runStructuredAiWithConfig } from './server/aiProvider.ts';
 import { localGuard } from './server/localGuard.ts';
+import { stopRunningTests } from './server/gitMerge.ts';
 import { registerProjectRoutes, type ProjectRouteDeps } from './server/projectRoutes.ts';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -288,6 +289,13 @@ async function startServer(): Promise<void> {
     server.listen(PORT, HOST, resolve);
   });
   app = await createApp();
+  // Test commands run in their own process group, so Ctrl+C doesn't reach them by itself.
+  for (const name of ['SIGINT', 'SIGTERM', 'SIGHUP'] as const) {
+    process.once(name, () => {
+      stopRunningTests();
+      process.exit(0);
+    });
+  }
   console.log(`MergeFalcon is running on this machine only: http://localhost:${PORT}`);
 }
 

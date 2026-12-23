@@ -1,6 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
 import { prepareTestEnv } from './helpers.ts';
 
 prepareTestEnv();
@@ -75,4 +77,28 @@ test('re-review: a refused provider edit leaves the active provider active', () 
   );
   const row = store.getAppDb().prepare('SELECT is_active FROM ai_providers WHERE id = ?').get(active.id) as Record<string, unknown>;
   assert.equal(Number(row['is_active']), 1);
+});
+
+test('without CONFIG_ENCRYPTION_KEY a key is made once and kept, and adding one later keeps old secrets readable', () => {
+  const configured = process.env['CONFIG_ENCRYPTION_KEY'];
+  const file = path.join(store.DATA_DIR, 'encryption.key');
+  const save = (label: string) => store.upsertAiProvider({ provider: 'openai', label, model: 'm', baseUrl: '', apiKey: `sk-${label}`, isActive: false }).id;
+  try {
+    const early = save('early');
+    process.env['CONFIG_ENCRYPTION_KEY'] = '';
+    assert.equal(store.isEncryptionKeyConfigured(), true);
+    const own = save('own');
+    const key = fs.readFileSync(file, 'utf8');
+    assert.match(key, /^[0-9a-f]{64}\n$/);
+    if (process.platform !== 'win32') assert.equal(fs.statSync(file).mode & 0o777, 0o600);
+    assert.equal((globalThis as Record<string, unknown>)['__mergefalconEphemeralEncKey'], undefined, 'nothing depends on a key that is lost on restart');
+    assert.throws(() => store.getAiProviderInternalById(early), /Re-enter the API key/);
+
+    process.env['CONFIG_ENCRYPTION_KEY'] = configured;
+    assert.equal(store.getAiProviderInternalById(own)?.apiKey, 'sk-own');
+    assert.equal(store.getAiProviderInternalById(early)?.apiKey, 'sk-early');
+    assert.equal(fs.readFileSync(file, 'utf8'), key);
+  } finally {
+    process.env['CONFIG_ENCRYPTION_KEY'] = configured;
+  }
 });

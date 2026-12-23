@@ -347,6 +347,28 @@ export async function listOpenPullRequests(owner: string, repo: string, target?:
   });
 }
 
+/** The target branch in a pull request page. GitHub's page data has it as JSON; older pages in a title. */
+export function targetFromPullPage(html: string): string | null {
+  const json = html.match(/"baseBranch":("(?:[^"\\]|\\.)*")/)?.[1];
+  if (json) {
+    try {
+      return (JSON.parse(json) as string) || null;
+    } catch {
+      return null;
+    }
+  }
+  return html.match(/<span title="[^":]+:([^"]+)"[^>]*\bbase-ref\b/)?.[1] ?? null;
+}
+
+/** The branch a pull request merges into (null when it can't tell). Runs hidden. */
+export async function pullRequestTarget(owner: string, repo: string, number: number): Promise<string | null> {
+  if (!isGithubSignedIn()) return null;
+  return withContext({ visible: false }, async (ctx) => {
+    const res = await ctx.request.get(`${webBase()}/${owner}/${repo}/pull/${number}`, { timeout: 30_000 });
+    return res.ok() ? targetFromPullPage(await res.text()) : null;
+  }).catch(() => null);
+}
+
 /** Whether GitHub shows the pull request as merged (null when it can't tell). Runs hidden. */
 export async function isPullRequestMerged(owner: string, repo: string, number: number): Promise<boolean | null> {
   if (!isGithubSignedIn()) return null;

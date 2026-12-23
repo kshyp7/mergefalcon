@@ -33,6 +33,7 @@ import {
   isGithubSignedIn,
   isPullRequestMerged,
   listOpenPullRequests,
+  pullRequestTarget,
   startGithubLogin,
 } from './githubBrowser.ts';
 import { githubTokenStatus, hasGithubToken, refreshGithubTokenUser, removeGithubToken, saveGithubToken, tokenPullRequests } from './githubToken.ts';
@@ -237,6 +238,7 @@ const browserPullRequests: PullRequestProvider = {
   findOpenPullRequest: (owner, repo, source, target) => findOpenPullRequest(owner, repo, source, target),
   commentOnPullRequest: (owner, repo, number, body) => commentOnPullRequest(owner, repo, number, body),
   listOpenPullRequests: (owner, repo, target) => listOpenPullRequests(owner, repo, target),
+  pullRequestTarget: (owner, repo, number) => pullRequestTarget(owner, repo, number),
 };
 
 export const GITHUB_LOGIN_REQUIRED_MESSAGE =
@@ -254,6 +256,8 @@ export interface ProjectRouteDeps {
 }
 
 const activeRuns = new Set<string>();
+/** Runs in progress by id, so they can be cancelled. */
+const cancels = new Map<string, AbortController>();
 
 /** Team members asked to review pull requests MergeFalcon opens (those with a GitHub username). */
 function reviewersOf(p: Project): string[] {
@@ -475,6 +479,15 @@ export function registerProjectRoutes(app: express.Express, deps: ProjectRouteDe
     res.json({ run });
   });
 
+  app.post('/api/projects/:id/merges/:runId/cancel', (req, res) => {
+    const run = getMergeRun(String(req.params['id']), String(req.params['runId']));
+    if (!run) return fail(res, 404, 'Merge run not found.');
+    const controller = cancels.get(run.id);
+    if (!controller) return fail(res, 409, 'This run has already finished.');
+    controller.abort();
+    res.status(202).json({ ok: true });
+  });
+
   // --- runs (merge queue, pull requests, reviews): one at a time per project ---
 
   const currentAi = (): MergeAi | null => (deps.mergeAi ? deps.mergeAi() : getActiveAiStatus().configured ? aiForMerge : null);
@@ -584,7 +597,7 @@ export function registerProjectRoutes(app: express.Express, deps: ProjectRouteDe
     p: Project,
     res: express.Response,
     init: { kind: RunKind; sources: string[]; targetBranch: string; onFailure?: 'stop' | 'skip' },
-    work: (run: MergeRun, logFor: (repo: string) => (level: MergeStep['level'], message: string) => void) => Promise<boolean>
+    work: (run: MergeRun, logFor: (repo: string) => (level: MergeStep['level'], message: string) => void, signal: AbortSignal) => Promise<boolean>
   ) => {
     const run: MergeRun = {
       id: crypto.randomUUID(),
@@ -600,20 +613,25 @@ export function registerProjectRoutes(app: express.Express, deps: ProjectRouteDe
       startedAt: new Date().toISOString(),
       finishedAt: null,
     };
+    const controller = new AbortController();
     activeRuns.add(p.id);
+    cancels.set(run.id, controller);
     saveMergeRun(run);
     res.status(202).json({ run });
     const logFor = (repo: string) => (level: MergeStep['level'], message: string) => {
       run.steps.push({ at: new Date().toISOString(), repo, level, message });
       saveMergeRun(run);
     };
+    controller.signal.addEventListener('abort', () => logFor('')('warning', 'Cancelling…'), { once: true });
     void (async () => {
       try {
-        run.status = (await work(run, logFor)) ? 'succeeded' : 'failed';
+        run.status = (await work(run, logFor, controller.signal)) ? 'succeeded' : 'failed';
       } catch (e) {
         run.status = 'failed';
         logFor('')('error', e instanceof Error ? e.message : 'The run failed');
       } finally {
+        cancels.delete(run.id);
+        if (controller.signal.aborted && run.status === 'failed') run.cancelled = true;
         run.finishedAt = new Date().toISOString();
         saveMergeRun(run);
         activeRuns.delete(p.id);
@@ -628,10 +646,12 @@ export function registerProjectRoutes(app: express.Express, deps: ProjectRouteDe
     spec: SourceSpec,
     logFor: (repo: string) => (level: MergeStep['level'], message: string) => void,
     each: (repo: { label: string; abs: string }, log: (level: MergeStep['level'], message: string) => void) => Promise<RepoMergeResult>,
+    signal: AbortSignal,
     only?: string
   ): Promise<boolean> => {
     const results: RepoMergeResult[] = [];
     for (const repo of repoEntries(p, only)) {
+      if (signal.aborted) return false;
       const r = await each(repo, logFor(repo.label));
       results.push(r);
       run.results.push(r);
@@ -662,7 +682,7 @@ export function registerProjectRoutes(app: express.Express, deps: ProjectRouteDe
     const pullRequests = pullRequestsIfSignedIn();
     const specs = parsed.specs;
     const mode = effectiveMergeMode(p);
-    launch(p, res, { kind: 'merge', sources: specs.map(sourceLabel), targetBranch: target, onFailure }, async (run, logFor) => {
+    launch(p, res, { kind: 'merge', sources: specs.map(sourceLabel), targetBranch: target, onFailure }, async (run, logFor, signal) => {
       let allOk = true;
       const stacks = new Map<string, MergeStack>(p.repositories.map((rel) => [resolveRepoPath(p.path, rel), { commit: null, sources: [] }]));
       logFor('')('info', mode === 'review'
@@ -672,16 +692,20 @@ export function registerProjectRoutes(app: express.Express, deps: ProjectRouteDe
           : `Human approval mode.`);
       if (p.mergeMode === 'direct' && mode === 'review') logFor('')('warning', 'Stack familiarity is "Unfamiliar", so direct pushes are turned off: a person approves every merge.');
       for (const [i, spec] of specs.entries()) {
+        if (signal.aborted) {
+          logFor('')('warning', `Cancelled: ${specs.length - i} remaining source(s) were not merged.`);
+          return false;
+        }
         if (specs.length > 1) logFor('')('info', `Source ${i + 1} of ${specs.length}: ${sourceLabel(spec)} → ${target}`);
         const ok = await overRepos(run, p, spec, logFor, (repo, log) =>
           mergeRepository({
             repoPath: repo.abs, repoLabel: repo.label, source: spec, targetBranch: target, projectContext: projectContext(p),
             ai, aiAnalysis: p.aiChangeAnalysis, pullRequests, log,
-            mode, stack: stacks.get(repo.abs), testCommand: p.testCommand, reviewers: reviewersOf(p),
-          })
+            signal, mode, stack: stacks.get(repo.abs), testCommand: p.testCommand, reviewers: reviewersOf(p),
+          }), signal
         );
         allOk &&= ok;
-        if (!ok && onFailure === 'stop' && i < specs.length - 1) {
+        if (!ok && !signal.aborted && onFailure === 'stop' && i < specs.length - 1) {
           logFor('')('error', `Stopped: ${specs.length - i - 1} remaining source(s) were not merged. Fix this one and run them again.`);
           break;
         }
@@ -714,13 +738,14 @@ export function registerProjectRoutes(app: express.Express, deps: ProjectRouteDe
     const ai = currentAi();
     const pullRequests = pullRequestsIfSignedIn();
     const targets = [...new Set(items.map((i) => i.target))].join(', ');
-    launch(p, res, { kind: 'pull_requests', sources: items.map((i) => i.source), targetBranch: targets }, async (run, logFor) => {
+    launch(p, res, { kind: 'pull_requests', sources: items.map((i) => i.source), targetBranch: targets }, async (run, logFor, signal) => {
       let allOk = true;
       for (const it of items) {
+        if (signal.aborted) return false;
         const [repo] = repoEntries(p, it.repository);
         const r = await openPullRequest({
           repoPath: repo.abs, repoLabel: repo.label, sourceBranch: it.source, targetBranch: it.target, projectContext: projectContext(p),
-          ai, aiAnalysis: p.aiChangeAnalysis, pullRequests, log: logFor(repo.label),
+          ai, aiAnalysis: p.aiChangeAnalysis, pullRequests, signal, log: logFor(repo.label),
         });
         r.target = it.target;
         run.results.push(r);
@@ -751,16 +776,17 @@ export function registerProjectRoutes(app: express.Express, deps: ProjectRouteDe
 
     const pullRequests = postComment ? pullRequestsIfSignedIn() : null;
     const specs = parsed.specs;
-    launch(p, res, { kind: 'review', sources: specs.map(sourceLabel), targetBranch: target }, async (run, logFor) => {
+    launch(p, res, { kind: 'review', sources: specs.map(sourceLabel), targetBranch: target }, async (run, logFor, signal) => {
       if (postComment && !pullRequests) logFor('')('warning', 'Not signed in to GitHub, so reviews are shown here only. Sign in under Settings > GitHub login to post them.');
       let allOk = true;
       for (const spec of specs) {
+        if (signal.aborted) return false;
         if (specs.length > 1) logFor('')('info', `Reviewing ${sourceLabel(spec)} → ${target}`);
         allOk = (await overRepos(run, p, spec, logFor, (repo, log) =>
           reviewRepository({
             repoPath: repo.abs, repoLabel: repo.label, source: spec, targetBranch: target, projectContext: projectContext(p),
-            ai, pullRequests, postComment, log,
-          }), only || undefined)) && allOk;
+            ai, pullRequests, postComment, signal, log,
+          }), signal, only || undefined)) && allOk;
       }
       return allOk;
     });

@@ -104,12 +104,16 @@ export interface RepoMergeResult {
   prNumber?: number;
   prMerged?: boolean;
   mergeCommit?: string;
+  /** The pull request's own target on GitHub, when it isn't the target of this run. */
+  prTarget?: string;
+  /** Direct push was on, but this one waits for a person: the AI was not confident, or it follows one that waits. */
+  heldForReview?: boolean;
   /** Queue in Human approval mode: merge these on GitHub before this one. */
   mergeAfter?: string[];
   /** Queue in Human approval mode: earlier sources the AI-resolved branch already contains. */
   includes?: string[];
   analysis?: string;
-  conflicts: { file: string; explanation: string; confidence: string; kept?: 'both' | 'target' | 'source' }[];
+  conflicts: { file: string; explanation: string; confidence: string; kept?: 'both' | 'target' | 'source'; diff?: { againstTarget: string; againstSource: string } }[];
   noFileChanges?: boolean;
   error?: string;
 }
@@ -123,6 +127,8 @@ export interface MergeRun {
   sourceBranch: string;
   targetBranch: string;
   status: 'running' | 'succeeded' | 'failed';
+  /** Stopped by the user before it finished (status is 'failed'). */
+  cancelled?: boolean;
   steps: MergeStep[];
   results: RepoMergeResult[];
   startedAt: string;

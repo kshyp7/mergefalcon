@@ -1,4 +1,4 @@
-import { useCallback, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import { GitMerge, Loader2 } from 'lucide-react';
 import { api } from '../lib/api.ts';
 import type { MergeRun, Project } from '../lib/types.ts';
@@ -133,9 +133,9 @@ export function MergeDialog({ project, onClose, onRunUpdate }: MergeDialogProps)
                 readiness.mergeMode === 'review'
                   ? {
                       tone: 'ok',
-                      text: `Human approval: nothing is pushed to ${target}. You review and merge each pull request on GitHub. ${all.length > 1 ? ' Each source is checked on top of the ones before it, so merge them in this order.' : ''}`,
+                      text: `Human approval: nothing is pushed to ${target}. You review and merge each pull request on GitHub.${all.length > 1 ? ' Each source is checked on top of the ones before it, so merge them in this order.' : ''}`,
                     }
-                  : { tone: 'warn', text: `Direct push: merges are pushed to ${target} without a human review. Change this in the Environment tab.` },
+                  : { tone: 'warn', text: `Direct push: merges are pushed to ${target} without a human review, unless the AI is not confident about a conflict: that one waits for you. Change this in the Environment tab.` },
                 readiness.testCommand
                   ? { tone: 'ok', text: <>Runs <code className="font-mono">{readiness.testCommand}</code> on each merged result first; nothing is pushed if it fails.</> }
                   : { tone: 'info', text: 'No test command set: only syntax checks run. Add one in the Environment tab.' },
@@ -174,6 +174,16 @@ export function MergeDialog({ project, onClose, onRunUpdate }: MergeDialogProps)
 export function RunDialog({ project, run: initial, onClose, onRunUpdate }: { project: Project; run: MergeRun; onClose: () => void; onRunUpdate: () => void }) {
   const [run, setRun] = useState<MergeRun>(initial);
   useRunPolling(project.id, run, setRun, onRunUpdate);
+  // The history list leaves the code changes out; load the whole run.
+  useEffect(() => {
+    let open = true;
+    api<{ run: MergeRun }>(`/api/projects/${encodeURIComponent(project.id)}/merges/${encodeURIComponent(initial.id)}`)
+      .then((d) => open && setRun(d.run))
+      .catch(() => undefined); // the summary is still shown
+    return () => {
+      open = false;
+    };
+  }, [project.id, initial.id]);
   const lit = useLit(run);
   return (
     <Modal title={runTitle(run)} onClose={onClose} lit={lit} stage={<MergeStage kind={run.kind} sources={run.sources} target={run.targetBranch} run={run} />}>

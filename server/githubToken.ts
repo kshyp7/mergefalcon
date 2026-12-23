@@ -168,6 +168,10 @@ export const tokenPullRequests: PullRequestProvider = {
     }
   },
   findOpenPullRequest: findOpen,
+  async pullRequestTarget(owner, repo, number) {
+    const res = await api<ApiPull>(requireToken(), 'GET', `/repos/${enc(owner)}/${enc(repo)}/pulls/${number}`);
+    return res.status === 200 ? res.data.base?.ref ?? null : null;
+  },
   async commentOnPullRequest(owner, repo, number, body) {
     const res = await api<unknown>(requireToken(), 'POST', `/repos/${enc(owner)}/${enc(repo)}/issues/${number}/comments`, { body: body.slice(0, MAX_GITHUB_BODY) });
     return res.status === 201;

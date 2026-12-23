@@ -13,7 +13,7 @@
  * uncommitted files) is never touched. Nothing is pushed unless every check passed, and the push
  * is a normal fast-forward push: it never forces.
  */
-import { execFile } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -55,7 +55,7 @@ const NO_HOOKS = ['-c', 'core.hooksPath=/dev/null'];
 /** File names as they are (café.txt), not quoted and escaped. */
 const PLAIN_NAMES = ['-c', 'core.quotePath=false'];
 
-export function git(cwd: string, args: string[], opts: { timeoutMs?: number } = {}): Promise<GitResult> {
+export function git(cwd: string, args: string[], opts: { timeoutMs?: number; signal?: AbortSignal } = {}): Promise<GitResult> {
   return new Promise((resolve) => {
     execFile(
       'git',
@@ -63,6 +63,7 @@ export function git(cwd: string, args: string[], opts: { timeoutMs?: number } = 
       {
         cwd,
         timeout: opts.timeoutMs ?? 120_000,
+        signal: opts.signal,
         maxBuffer: 32 * 1024 * 1024,
         // Never stop to ask for a password or open an editor: fail instead.
         env: childEnv({ GIT_TERMINAL_PROMPT: '0', GIT_EDITOR: 'true', GIT_MERGE_AUTOEDIT: 'no' }),
@@ -75,8 +76,38 @@ export function git(cwd: string, args: string[], opts: { timeoutMs?: number } = 
   });
 }
 
-async function gitOk(cwd: string, args: string[], what: string, opts?: { timeoutMs?: number }): Promise<string> {
+// ---------------------------------------------------------------- cancelling
+
+export class RunCancelledError extends Error {
+  constructor() {
+    super('You cancelled this run.');
+  }
+}
+
+function stopIfCancelled(signal: AbortSignal | undefined): void {
+  if (signal?.aborted) throw new RunCancelledError();
+}
+
+/** Waits for `work` (the AI, the GitHub window), but no longer than until the run is cancelled. */
+async function untilCancelled<T>(signal: AbortSignal | undefined, work: Promise<T>): Promise<T> {
+  if (!signal) return work;
+  let onAbort = () => {};
+  const cancelled = new Promise<never>((_, reject) => {
+    onAbort = () => reject(new RunCancelledError());
+    if (signal.aborted) onAbort();
+    else signal.addEventListener('abort', onAbort, { once: true });
+  });
+  work.catch(() => undefined); // it may still fail after nobody waits for it
+  try {
+    return await Promise.race([work, cancelled]);
+  } finally {
+    signal.removeEventListener('abort', onAbort);
+  }
+}
+
+async function gitOk(cwd: string, args: string[], what: string, opts?: { timeoutMs?: number; signal?: AbortSignal }): Promise<string> {
   const r = await git(cwd, args, opts);
+  stopIfCancelled(opts?.signal);
   if (r.code !== 0) {
     throw new Error(`${what} failed: ${(r.stderr || r.stdout).trim().split('\n').slice(-3).join(' ') || `exit ${r.code}`}`);
   }
@@ -186,6 +217,8 @@ export interface PullRequestProvider {
   /** Posts a comment on a pull request. False when it could not be posted. */
   commentOnPullRequest: (owner: string, repo: string, number: number, body: string) => Promise<boolean>;
   /** Open pull requests, oldest first, optionally only those into `target`. */
+  /** The branch a pull request merges into on GitHub; null when it can't tell. */
+  pullRequestTarget?: (owner: string, repo: string, number: number) => Promise<string | null>;
   listOpenPullRequests?: (owner: string, repo: string, target?: string) => Promise<OpenPullRequest[]>;
 }
 
@@ -219,7 +252,7 @@ export function shortDiffStat(stat: string): string {
 function prBody(source: string, target: string, analysis: string, mergingNow: boolean): string {
   return [
     mergingNow
-      ? `Opened by MergeFalcon to merge \`${source}\` into \`${target}\`. MergeFalcon merges it, resolving any conflicts with AI, and pushes \`${target}\`; GitHub then marks this pull request as merged.`
+      ? `Opened by MergeFalcon to merge \`${source}\` into \`${target}\`. MergeFalcon merges it, resolving any conflicts with AI, and pushes \`${target}\`; GitHub then marks this pull request as merged. If the AI is not confident about a conflict, it opens a pull request for review instead.`
       : `Opened by MergeFalcon: \`${source}\` into \`${target}\`.`,
     analysis ? `### Changes\n\n${analysis}` : '',
   ].filter(Boolean).join('\n\n');
@@ -369,7 +402,7 @@ async function subjects(cwd: string, range: string, file?: string): Promise<stri
 }
 
 /** Fetches and resolves source and target. `{ skip }` when the source isn't in this repository. */
-async function prepareRepository(repoPath: string, source: SourceSpec, target: string, log: Log): Promise<Prepared | { skip: string }> {
+async function prepareRepository(repoPath: string, source: SourceSpec, target: string, log: Log, signal?: AbortSignal): Promise<Prepared | { skip: string }> {
   if (!fs.existsSync(path.join(repoPath, '.git'))) throw new Error('This folder is not a git repository.');
   // The URL as configured (not rewritten by url.*.insteadOf), to recognise GitHub repositories.
   const remote = await git(repoPath, ['config', '--get', 'remote.origin.url']);
@@ -382,7 +415,7 @@ async function prepareRepository(repoPath: string, source: SourceSpec, target: s
   }
 
   log('info', 'Fetching the latest changes from origin');
-  await gitOk(repoPath, ['fetch', 'origin', '--prune'], 'git fetch', { timeoutMs: 180_000 });
+  await gitOk(repoPath, ['fetch', 'origin', '--prune'], 'git fetch', { timeoutMs: 180_000, signal });
 
   const tgt = `refs/remotes/origin/${target}`;
   let src: string;
@@ -397,7 +430,8 @@ async function prepareRepository(repoPath: string, source: SourceSpec, target: s
   } else {
     src = `refs/mergefalcon/pull/${source.number}`;
     name = `pull request #${source.number}`;
-    const f = await git(repoPath, ['fetch', 'origin', `+refs/pull/${source.number}/head:${src}`], { timeoutMs: 120_000 });
+    const f = await git(repoPath, ['fetch', 'origin', `+refs/pull/${source.number}/head:${src}`], { timeoutMs: 120_000, signal });
+    stopIfCancelled(signal);
     if (f.code !== 0) throw new Error(`Pull request #${source.number} was not found on GitHub.`);
     prepared.prNumber = source.number;
     prepared.prUrl = `https://github.com/${ghRepo!.owner}/${ghRepo!.repo}/pull/${source.number}`;
@@ -414,7 +448,7 @@ async function describeChanges(
   repoPath: string,
   prep: Prepared,
   target: string,
-  opts: { ai: MergeAi | null; aiAnalysis: boolean; projectContext: string },
+  opts: { ai: MergeAi | null; aiAnalysis: boolean; projectContext: string; signal?: AbortSignal },
   log: Log
 ): Promise<{ commits: string[]; diffStat: string; text: string }> {
   const commits = await subjects(repoPath, `${prep.tgt}..${prep.src}`);
@@ -424,12 +458,13 @@ async function describeChanges(
   if (!opts.ai || !opts.aiAnalysis) return { commits, diffStat, text: plain };
   try {
     const diff = (await git(repoPath, ['diff', `${prep.tgt}...${prep.src}`])).stdout.slice(0, MAX_DIFF_CHARS);
-    const text = await opts.ai.summarizeChanges({
+    const text = await untilCancelled(opts.signal, opts.ai.summarizeChanges({
       sourceBranch: prep.name, targetBranch: target, commits, diffStat, diff, projectContext: opts.projectContext,
-    });
+    }));
     log('info', 'AI analysed the changes');
     return { commits, diffStat, text };
   } catch (e) {
+    stopIfCancelled(opts.signal);
     log('warning', `AI analysis skipped: ${e instanceof Error ? e.message : 'error'}`);
     return { commits, diffStat, text: plain };
   }
@@ -446,9 +481,27 @@ function skipped(result: RepoMergeResult, reason: string, log: Log): RepoMergeRe
   return result;
 }
 
+/** Adds a warning when the pull request merges into another branch on GitHub than this run does. */
+async function checkPullRequestTarget(
+  result: RepoMergeResult,
+  source: SourceSpec,
+  target: string,
+  provider: PullRequestProvider | null,
+  log: Log,
+  signal?: AbortSignal
+): Promise<void> {
+  if (source.kind !== 'pr' || !provider?.pullRequestTarget) return;
+  const actual = await untilCancelled(signal, provider.pullRequestTarget(source.owner, source.repo, source.number).catch(() => null));
+  if (!actual) return log('info', `Could not check which branch pull request #${source.number} merges into on GitHub`);
+  if (actual === target) return;
+  result.prTarget = actual;
+  log('warning', `Pull request #${source.number} merges into ${actual} on GitHub, not ${target}`);
+}
+
 function failed(result: RepoMergeResult, e: unknown, log: Log): RepoMergeResult {
   result.status = 'failed';
   result.error = e instanceof Error ? e.message : String(e);
+  if (e instanceof RunCancelledError && result.resolutionBranch) result.error += ` The branch ${result.resolutionBranch} is already on origin; no pull request was opened from it.`;
   log('error', result.error);
   return result;
 }
@@ -481,12 +534,17 @@ export interface MergeRepoParams {
    * and pull request for a person to approve and merge on GitHub. 'direct': push the merge to the target.
    */
   mode: MergeMode;
-  /** Human approval queues only: what earlier sources in this run add to the target. */
+  /**
+   * What earlier sources in this run add to the target without being pushed to it. In direct mode it
+   * stays empty until one has to wait for a person; the sources after it then wait too.
+   */
   stack?: MergeStack;
   /** Shell command run on the merged result before anything is pushed (e.g. "npm ci && npm test"). */
   testCommand?: string;
   /** GitHub usernames to mention for review on the pull requests MergeFalcon opens. */
   reviewers?: string[];
+  /** Aborted when the user cancels the run. A push that has started is always finished. */
+  signal?: AbortSignal;
   log: Log;
 }
 
@@ -494,24 +552,53 @@ export type MergeMode = 'review' | 'direct';
 
 const TEST_TIMEOUT_MS = 15 * 60_000;
 
+const runningTests = new Set<() => void>();
+
+/** Stops test commands that are still running; called when the server stops. */
+export function stopRunningTests(): void {
+  for (const stop of runningTests) stop();
+}
+
 /** Runs the project's test command in the merged worktree. Throws (nothing pushed) when it fails. */
-async function runTestCommand(worktree: string, command: string, log: Log): Promise<void> {
+async function runTestCommand(worktree: string, command: string, log: Log, signal?: AbortSignal): Promise<void> {
+  stopIfCancelled(signal);
   log('info', `Running the test command on the merged result: ${command}`);
   const out = await new Promise<{ code: number; output: string; timedOut: boolean }>((resolve) => {
-    execFile(
-      '/bin/sh',
-      ['-c', command],
-      { cwd: worktree, timeout: TEST_TIMEOUT_MS, maxBuffer: 16 * 1024 * 1024, env: childEnv({ CI: '1', GIT_TERMINAL_PROMPT: '0' }) },
-      (err, stdout, stderr) => {
-        const e = err as (Error & { code?: unknown; killed?: boolean }) | null;
-        resolve({
-          code: e ? (typeof e.code === 'number' ? e.code : 1) : 0,
-          output: `${String(stdout)}\n${String(stderr)}`.trim(),
-          timedOut: Boolean(e?.killed),
-        });
+    // Its own process group, so stopping it also stops what it started (npm, test runners, servers).
+    const child = spawn('/bin/sh', ['-c', command], { cwd: worktree, detached: true, stdio: ['ignore', 'pipe', 'pipe'], env: childEnv({ CI: '1', GIT_TERMINAL_PROMPT: '0' }) });
+    let output = '';
+    let timedOut = false;
+    const keep = (chunk: Buffer) => {
+      output = (output + String(chunk)).slice(-64_000);
+    };
+    child.stdout.on('data', keep);
+    child.stderr.on('data', keep);
+    const stop = () => {
+      try {
+        if (child.pid) process.kill(-child.pid, 'SIGKILL');
+      } catch {
+        // already gone
       }
-    );
+    };
+    const timer = setTimeout(() => {
+      timedOut = true;
+      stop();
+    }, TEST_TIMEOUT_MS);
+    runningTests.add(stop);
+    signal?.addEventListener('abort', stop, { once: true });
+    const finish = (code: number) => {
+      clearTimeout(timer);
+      runningTests.delete(stop);
+      signal?.removeEventListener('abort', stop);
+      resolve({ code, output: output.trim(), timedOut });
+    };
+    child.on('error', (e) => {
+      output += e.message;
+      finish(1);
+    });
+    child.on('close', (code) => finish(code ?? 1));
   });
+  stopIfCancelled(signal);
   if (out.code === 0) {
     log('success', 'Test command passed');
     return;
@@ -537,6 +624,16 @@ function stamp(): string {
   return new Date().toISOString().replace(/[-:]/g, '').replace(/\..*$/, '').replace('T', '-');
 }
 
+const MAX_RESOLUTION_DIFF_CHARS = 20_000;
+
+async function fileDiff(worktree: string, from: string, file: string): Promise<string> {
+  const r = await git(worktree, ['--literal-pathspecs', 'diff', '--no-color', '--no-ext-diff', '--no-textconv', from, 'HEAD', '--', file]);
+  // Only the hunks: the lines before the first @@ repeat the file name.
+  const hunks = r.stdout.slice(Math.max(0, r.stdout.search(/^@@ /m))).trimEnd();
+  if (hunks.length <= MAX_RESOLUTION_DIFF_CHARS) return hunks;
+  return `${hunks.slice(0, hunks.lastIndexOf('\n', MAX_RESOLUTION_DIFF_CHARS))}\n… the rest is too long to show here`;
+}
+
 function addToStack(stack: MergeStack | undefined, commit: string, name: string): void {
   if (!stack) return;
   stack.commit = commit;
@@ -547,9 +644,10 @@ export async function mergeRepository(p: MergeRepoParams): Promise<RepoMergeResu
   const { repoPath, targetBranch: target, log } = p;
   const result = baseResult(p.repoLabel, p.source);
   let worktree: string | null = null;
+  let mode: MergeMode = p.mode === 'direct' && p.stack?.commit ? 'review' : p.mode;
 
   try {
-    const prep = await prepareRepository(repoPath, p.source, target, log);
+    const prep = await prepareRepository(repoPath, p.source, target, log, p.signal);
     if ('skip' in prep) return skipped(result, prep.skip, log);
     const { src, tgt, ghRepo, name } = prep;
     result.prNumber = prep.prNumber;
@@ -558,6 +656,10 @@ export async function mergeRepository(p: MergeRepoParams): Promise<RepoMergeResu
       log('success', `${target} already contains every commit from ${name}; nothing to merge`);
       result.status = 'up_to_date';
       return result;
+    }
+    await checkPullRequestTarget(result, p.source, target, p.pullRequests, log, p.signal);
+    if (result.prTarget && mode === 'direct') {
+      throw new Error(`${name} merges into ${result.prTarget} on GitHub, so it was not pushed to ${target}. Choose ${result.prTarget} as the target, or change the pull request's target on GitHub.`);
     }
 
     // 1. Describe the changes
@@ -571,13 +673,14 @@ export async function mergeRepository(p: MergeRepoParams): Promise<RepoMergeResu
       log('info', 'Opening the pull request on GitHub');
       let pr: { number: number; url: string; created: boolean };
       try {
-        pr = await p.pullRequests.ensurePullRequest({
+        pr = await untilCancelled(p.signal, p.pullRequests.ensurePullRequest({
           owner: ghRepo.owner, repo: ghRepo.repo, source: p.source.branch, target,
           title: `Merge ${p.source.branch} into ${target}`,
-          body: prBody(p.source.branch, target, result.analysis, p.mode === 'direct') + (p.mode === 'review' ? reviewerLine(p.reviewers) : ''),
+          body: prBody(p.source.branch, target, result.analysis, mode === 'direct') + (mode === 'review' ? reviewerLine(p.reviewers) : ''),
           log,
-        });
+        }));
       } catch (e) {
+        stopIfCancelled(p.signal);
         throw new Error(`The pull request could not be opened, so nothing was merged: ${e instanceof Error ? e.message : 'unknown error'}`);
       }
       result.prNumber = pr.number;
@@ -588,8 +691,9 @@ export async function mergeRepository(p: MergeRepoParams): Promise<RepoMergeResu
     }
 
     // 3. Merge in a throwaway worktree
+    stopIfCancelled(p.signal);
     worktree = fs.mkdtempSync(path.join(os.tmpdir(), 'mergefalcon-merge-'));
-    const stacked = p.mode === 'review' && p.stack?.commit ? p.stack : null;
+    const stacked = mode === 'review' && p.stack?.commit ? p.stack : null;
     const earlier = stacked ? stacked.sources.join(', ') : '';
     await gitOk(repoPath, ['worktree', 'add', '--detach', worktree, stacked?.commit ?? tgt], 'Creating a temporary worktree');
     const identity: string[] = [];
@@ -602,7 +706,7 @@ export async function mergeRepository(p: MergeRepoParams): Promise<RepoMergeResu
       const catchUp = await git(worktree, [...identity, 'merge', '--no-edit', '-m', `Merge ${target} into the queue`, tgt]);
       if (catchUp.code !== 0) throw new Error(`${target} changed while this queue ran, and conflicts with ${earlier}. Run the queue again.`);
     }
-    const base = (await gitOk(worktree, ['rev-parse', 'HEAD'], 'Reading the starting commit')).trim();
+    const start = (await gitOk(worktree, ['rev-parse', 'HEAD'], 'Reading the starting commit')).trim();
     log('info', `Merging ${name} into ${target}`);
     if (stacked) log('info', `On top of ${earlier}, which came first in this queue`);
     const merge = await git(worktree, [...identity, 'merge', '--no-ff', '--no-edit', '-m', message, src]);
@@ -616,7 +720,7 @@ export async function mergeRepository(p: MergeRepoParams): Promise<RepoMergeResu
         throw new Error(`${unmerged.length} conflicting files is more than MergeFalcon resolves automatically (${MAX_CONFLICT_FILES}). Merge this one by hand.`);
       }
 
-      const mergeBase = (await git(worktree, ['merge-base', base, src])).stdout.trim();
+      const mergeBase = (await git(worktree, ['merge-base', start, src])).stdout.trim();
       for (const file of unmerged) {
         // Reading or writing a link would follow it, possibly to a file outside the repository.
         if (!fs.lstatSync(path.join(worktree, file)).isFile()) {
@@ -630,12 +734,12 @@ export async function mergeRepository(p: MergeRepoParams): Promise<RepoMergeResu
           throw new Error(`${file} was deleted on one branch and changed on the other; decide by hand whether to keep it.`);
         }
         log('info', `AI is resolving ${file}`);
-        const resolution = await p.ai.resolveConflict({
+        const resolution = await untilCancelled(p.signal, p.ai.resolveConflict({
           file, sourceBranch: name, targetBranch: target, conflicted, base, target: ours, source: theirs,
           sourceCommits: await subjects(worktree, `${mergeBase}..${src}`, file),
-          targetCommits: await subjects(worktree, `${mergeBase}..${base}`, file),
+          targetCommits: await subjects(worktree, `${mergeBase}..${start}`, file),
           projectContext: p.projectContext,
-        });
+        }));
         let content = resolution.resolvedContent;
         const masked = content.match(MASKED_SECRET_RE)?.find((m) => !ours.includes(m) && !theirs.includes(m));
         if (masked) throw new Error(`${file} contains a secret that was hidden from the AI, so the AI can't write this file correctly. Resolve it by hand. Nothing was pushed.`);
@@ -657,6 +761,14 @@ export async function mergeRepository(p: MergeRepoParams): Promise<RepoMergeResu
       const left = (await git(worktree, ['diff', '--name-only', '--diff-filter=U'])).stdout.trim();
       if (left) throw new Error(`Still unresolved: ${left.replace(/\n/g, ', ')}`);
       await gitOk(worktree, [...identity, 'commit', '--no-edit', '-m', `${message}\n\nConflicts resolved by MergeFalcon AI:\n${result.conflicts.map((c) => `- ${c.file}`).join('\n')}`], 'Committing the merge');
+      for (const c of result.conflicts) {
+        c.diff = { againstTarget: await fileDiff(worktree, start, c.file), againstSource: await fileDiff(worktree, src, c.file) };
+      }
+      const unsure = result.conflicts.filter((c) => !/^(high|medium)$/i.test(c.confidence.trim()));
+      if (mode === 'direct' && unsure.length) {
+        mode = 'review';
+        log('warning', `The AI is not confident about ${unsure.map((c) => c.file).join(', ')}, so this is not pushed to ${target}. It waits for a person instead.`);
+      }
     }
 
     // 4. Validate the whole merge result
@@ -669,18 +781,21 @@ export async function mergeRepository(p: MergeRepoParams): Promise<RepoMergeResu
       result.noFileChanges = true;
       log('warning', `This merge changes no files in ${target}: everything ${name} adds is already there in some form. It only records the merge in history, so GitHub shows "0 files changed" for the merge commit.`);
     }
-    if (p.testCommand?.trim()) await runTestCommand(worktree, p.testCommand.trim(), log);
+    if (p.testCommand?.trim()) await runTestCommand(worktree, p.testCommand.trim(), log, p.signal);
     result.mergeCommit = (await gitOk(worktree, ['rev-parse', 'HEAD'], 'Reading the merge commit')).trim();
     const inOrder = stacked ? ` Merge ${earlier} first.` : '';
 
     // 5a. Human approval: nothing goes to the target. A person merges on GitHub.
-    if (p.mode === 'review') {
+    stopIfCancelled(p.signal);
+    if (mode === 'review') {
+      if (p.mode === 'direct') result.heldForReview = true;
       if (result.conflicts.length === 0) {
         result.status = 'awaiting_review';
         if (stacked) result.mergeAfter = [...stacked.sources];
         log('success', result.prNumber
           ? `No conflicts. Pull request #${result.prNumber} is ready for your review: merge it on GitHub when you're happy.${inOrder}`
           : `No conflicts. ${name} merges cleanly into ${target}; merge it in your git host when you're happy.${inOrder}`);
+        if (result.prTarget) log('warning', `Change the target of pull request #${result.prNumber} to ${target} on GitHub first, or merging it changes ${result.prTarget}.`);
         addToStack(p.stack, result.mergeCommit, name);
         return result;
       }
@@ -693,7 +808,7 @@ export async function mergeRepository(p: MergeRepoParams): Promise<RepoMergeResu
         const explain = result.conflicts
           .map((c) => `- \`${c.file}\` (${c.confidence} confidence${c.kept === 'both' ? '' : c.kept === 'target' ? `, kept ${target}'s version` : `, took ${name}'s version`}): ${c.explanation}`)
           .join('\n');
-        const pr = await p.pullRequests.ensurePullRequest({
+        const pr = await untilCancelled(p.signal, p.pullRequests.ensurePullRequest({
           owner: ghRepo.owner, repo: ghRepo.repo, source: branch, target,
           title: `Merge ${name} into ${target} (conflicts resolved by AI, needs review)`,
           body: [
@@ -703,7 +818,7 @@ export async function mergeRepository(p: MergeRepoParams): Promise<RepoMergeResu
             p.testCommand?.trim() ? `Test command passed on this result: \`${p.testCommand.trim()}\`` : 'No test command is set for this project, so only syntax checks ran. Run your tests before merging.',
           ].filter(Boolean).join('\n\n') + reviewerLine(p.reviewers),
           log,
-        });
+        }));
         result.resolutionPrNumber = pr.number;
         result.resolutionPrUrl = pr.url;
         log('success', `Opened pull request #${pr.number} with the AI resolution. Review it and merge on GitHub.`);
@@ -767,6 +882,7 @@ export interface OpenPrParams {
   ai: MergeAi | null;
   aiAnalysis: boolean;
   pullRequests: PullRequestProvider | null;
+  signal?: AbortSignal;
   log: Log;
 }
 
@@ -776,7 +892,7 @@ export async function openPullRequest(p: OpenPrParams): Promise<RepoMergeResult>
   const result = baseResult(p.repoLabel, source);
   const { log, targetBranch: target } = p;
   try {
-    const prep = await prepareRepository(p.repoPath, source, target, log);
+    const prep = await prepareRepository(p.repoPath, source, target, log, p.signal);
     if ('skip' in prep) return skipped(result, prep.skip, log);
     if (!prep.ghRepo) throw new Error('This repository is not on GitHub, so there is no pull request to open.');
     if (prep.upToDate) {
@@ -787,10 +903,11 @@ export async function openPullRequest(p: OpenPrParams): Promise<RepoMergeResult>
     if (!p.pullRequests) throw new Error('Sign in to GitHub in Settings > GitHub login first.');
     result.analysis = (await describeChanges(p.repoPath, prep, target, p, log)).text;
     log('info', 'Opening the pull request on GitHub');
-    const pr = await p.pullRequests.ensurePullRequest({
+    stopIfCancelled(p.signal);
+    const pr = await untilCancelled(p.signal, p.pullRequests.ensurePullRequest({
       owner: prep.ghRepo.owner, repo: prep.ghRepo.repo, source: p.sourceBranch, target,
       title: `Merge ${p.sourceBranch} into ${target}`, body: prBody(p.sourceBranch, target, result.analysis, false), log,
-    });
+    }));
     result.prNumber = pr.number;
     result.prUrl = pr.url;
     result.status = 'pr_opened';
@@ -813,6 +930,7 @@ export interface ReviewParams {
   pullRequests: PullRequestProvider | null;
   /** Also post the review as a comment on the open pull request. */
   postComment: boolean;
+  signal?: AbortSignal;
   log: Log;
 }
 
@@ -837,7 +955,7 @@ export async function reviewRepository(p: ReviewParams): Promise<RepoMergeResult
   const result = baseResult(p.repoLabel, p.source);
   const { log, targetBranch: target } = p;
   try {
-    const prep = await prepareRepository(p.repoPath, p.source, target, log);
+    const prep = await prepareRepository(p.repoPath, p.source, target, log, p.signal);
     if ('skip' in prep) return skipped(result, prep.skip, log);
     result.prNumber = prep.prNumber;
     result.prUrl = prep.prUrl;
@@ -851,10 +969,10 @@ export async function reviewRepository(p: ReviewParams): Promise<RepoMergeResult
     const fullDiff = (await git(p.repoPath, ['diff', `${prep.tgt}...${prep.src}`])).stdout;
     const truncated = fullDiff.length > MAX_REVIEW_DIFF_CHARS;
     log('info', `AI is reviewing ${commits.length} commit(s). ${diffStat.split('\n').pop()?.trim() ?? ''}${truncated ? ' (large diff: only the first part is reviewed)' : ''}`);
-    const review = await p.ai.reviewChanges({
+    const review = await untilCancelled(p.signal, p.ai.reviewChanges({
       sourceBranch: prep.name, targetBranch: target, commits, diffStat,
       diff: fullDiff.slice(0, MAX_REVIEW_DIFF_CHARS), truncated, projectContext: p.projectContext,
-    });
+    }));
     result.review = { ...review, truncated };
     result.status = 'reviewed';
     const high = review.findings.filter((f) => f.severity === 'High').length;

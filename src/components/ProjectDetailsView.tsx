@@ -217,7 +217,7 @@ export function ProjectDetailsView({ projectId, onBack }: ProjectDetailsViewProp
                       <span className="flex flex-wrap items-baseline justify-between gap-x-6 gap-y-1">
                         <span className="font-display font-[850] text-2xl group-hover:text-act transition-colors">{KIND_LABEL[r.kind]}</span>
                         <span className={`text-sm font-bold ${r.status === 'failed' ? 'text-bad' : r.status === 'running' ? 'text-act' : 'text-ok'}`}>
-                          {RUN_TEXT[r.status]} <span className="font-medium text-soft" title={new Date(r.startedAt).toLocaleString()}>{timeAgo(r.startedAt)}</span>
+                          {r.cancelled ? 'Cancelled' : RUN_TEXT[r.status]} <span className="font-medium text-soft" title={new Date(r.startedAt).toLocaleString()}>{timeAgo(r.startedAt)}</span>
                         </span>
                       </span>
                       <span className="mt-2 block font-mono text-sm text-soft [overflow-wrap:anywhere]">

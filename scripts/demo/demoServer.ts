@@ -13,7 +13,7 @@ import os from 'node:os';
 import path from 'node:path';
 import type { Server } from 'node:http';
 import { fileURLToPath } from 'node:url';
-import type { MergeAi, OpenPullRequest, PullRequestProvider } from '../../server/gitMerge.ts';
+import { stopRunningTests, type MergeAi, type OpenPullRequest, type PullRequestProvider } from '../../server/gitMerge.ts';
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
@@ -159,6 +159,9 @@ function demoGithub(): PullRequestProvider {
       const x = (OPEN_PRS[repo] ?? []).find((pr) => pr.source === source && pr.target === target);
       return x ? { number: x.number, url: `https://github.com/${owner}/${repo}/pull/${x.number}` } : null;
     },
+    async pullRequestTarget(_owner, repo, number) {
+      return (OPEN_PRS[repo] ?? []).find((pr) => pr.number === number)?.target ?? null;
+    },
     async commentOnPullRequest() {
       await sleep(500);
       return true;
@@ -272,6 +275,7 @@ export async function startDemo(port = 3100): Promise<Demo> {
     url: `http://127.0.0.1:${port}`,
     projectId: project.id,
     close: async () => {
+      stopRunningTests();
       await new Promise((r) => server.close(r));
       fs.rmSync(root, { recursive: true, force: true });
     },

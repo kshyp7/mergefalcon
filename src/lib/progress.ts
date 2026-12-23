@@ -60,7 +60,7 @@ export function runProgress(run: MergeRun): RunProgress {
     else if (s.message === 'Test command passed') {
       t.stage = 3;
       testing = false;
-    } else if (s.level === 'error' && t.failedAt === null) {
+    } else if (s.level === 'error' && t.failedAt === null && !s.message.startsWith('You cancelled')) {
       t.failedAt = t.fresh ? -1 : t.stage === 2 && !testing ? 3 : t.stage === 0 && /syntax|valid/i.test(s.message) ? 1 : t.stage;
     }
   }

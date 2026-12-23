@@ -49,7 +49,6 @@ Open **http://127.0.0.1:3000**.
 Then:
 
 1. Click **Settings** and add an AI provider (provider, model, API key). Click **Test**, then make it active.
-   Set `CONFIG_ENCRYPTION_KEY` in `.env` (any secret of 16+ characters) so saved keys still work after a restart.
    In the same page, under **GitHub login**, click **Sign in to GitHub** and sign in (see [GitHub login](#github-login)).
 2. On the **Dashboard**, click **New project**. Enter a **project name** and the **full path** to the project folder on your machine. The folder can be one git repository or a folder that holds several (for example `api/` and `web/`).
 3. Pull the project's ring (or click it) and fill in the three tabs:
@@ -80,7 +79,13 @@ For each source, in each repository:
 6. Validates the result: no conflict markers left, JSON files still parse, JavaScript files pass a syntax check, and Python, PHP, Ruby, shell and YAML files pass one when that tool is installed. Other languages (TypeScript, Java, Go…) rely on the test command. If the project has a **test command**, it runs on the merged result; if it fails, nothing is pushed.
 7. Delivers the result according to the project's **merge mode** (see [Merge safety](#merge-safety)):
    - **Human approval** (default): the target branch is not touched. Without conflicts, the pull request is ready for you to merge on GitHub. With AI-resolved conflicts, the merge is pushed to a new branch `mergefalcon/<target>-from-<source>-<time>` and a second pull request is opened with the AI's explanation for each file. Merging it on GitHub completes the original pull request too.
-   - **Direct push**: commits the merge and pushes the target branch to `origin`. This is a normal push, never a force push. GitHub then marks the pull request as merged.
+   - **Direct push**: commits the merge and pushes the target branch to `origin`. This is a normal push, never a force push. GitHub then marks the pull request as merged. If the AI reports low confidence on a conflict, that merge is not pushed: it gets a pull request for you to review, and so does everything after it in the queue.
+
+**See what the AI wrote.** Under each resolved file, **See the code** shows the result compared with the target and with the source.
+
+**Wrong target?** If a pull request link merges into a different branch on GitHub than the target you chose, Human approval mode warns you and Direct push refuses to push it.
+
+**Cancel run** stops a merge, review or pull request run, including a running test command. A push that has already started is finished, and anything already pushed or opened on GitHub stays.
 
 If any step fails (a failed validation or test command, someone pushing to the target in the meantime, or no AI provider when there are conflicts), nothing is pushed for that repository. The error is shown and you can run it again. Every run, with its log and the AI's explanation for each resolved file, is kept under **Activity** on the project page.
 
@@ -186,7 +191,7 @@ All values are optional.
 
 | Variable | Purpose |
 |---|---|
-| `CONFIG_ENCRYPTION_KEY` | Encrypts saved AI keys. Keeps them readable after a restart |
+| `CONFIG_ENCRYPTION_KEY` | Your own secret (16+ characters) for encrypting saved keys. Without it, MergeFalcon makes one in `data/encryption.key` |
 | `AI_ALLOWED_PRIVATE_HOSTS` | Allows a local model such as Ollama (`localhost`) |
 | `PORT` | Server port (default 3000) |
 | `APP_URL` | Only if you open the app under another name than `localhost` |
@@ -197,7 +202,7 @@ App data (projects, merge history, AI settings) is stored in `data/mergefalcon.d
 
 MergeFalcon stores a signed-in GitHub browser session and your AI keys on this machine.
 
-- **Treat `data/` like a password.** Anyone who can read `data/github-browser/` can act as you on GitHub. A fine-grained token is safer, because it only reaches the repositories you choose.
+- **Treat `data/` like a password.** It also holds `encryption.key`, which unlocks your saved AI keys and token unless you set `CONFIG_ENCRYPTION_KEY`. Anyone who can read `data/github-browser/` can act as you on GitHub. A fine-grained token is safer, because it only reaches the repositories you choose.
 - **Only set a test command for branches you trust.** It runs their code on your machine, with your permissions.
 - **Git hooks don't run** during a merge, so a pull request can't use them to run its own code.
 - **AI keys and GitHub tokens are encrypted** and never sent back to the browser. The server answers only this machine.

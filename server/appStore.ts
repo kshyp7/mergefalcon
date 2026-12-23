@@ -50,41 +50,74 @@ const globalRef = globalThis as typeof globalThis & {
 const KDF_SALT = 'mergefalcon-config-encryption-v2';
 const keyCache = new Map<string, Buffer>();
 
-/**
- * Derives the AES-256 key from CONFIG_ENCRYPTION_KEY with scrypt (v2 payloads).
- * `legacy` returns the old plain SHA-256 derivation so payloads written by
- * earlier versions still decrypt; they are re-encrypted on the next save.
- */
-function getEncryptionKey(legacy = false): { key: Buffer; persistent: boolean } {
-  const configured = process.env['CONFIG_ENCRYPTION_KEY']?.trim();
-  if (configured && configured.length >= 16) {
-    const cacheKey = `${legacy ? 'l' : 's'}:${configured}`;
-    let key = keyCache.get(cacheKey);
-    if (!key) {
-      key = legacy
-        ? crypto.createHash('sha256').update(configured, 'utf8').digest()
-        : crypto.scryptSync(configured, KDF_SALT, 32, { N: 1 << 15, r: 8, p: 1, maxmem: 64 * 1024 * 1024 });
-      keyCache.set(cacheKey, key);
-    }
-    return { key, persistent: true };
+const KEY_FILE = path.resolve(DATA_DIR, 'encryption.key');
+
+function readKeyFile(): string | null {
+  try {
+    const text = fs.readFileSync(KEY_FILE, 'utf8').trim();
+    return text.length >= 16 ? text : null;
+  } catch {
+    return null;
   }
-  if (!globalRef.__mergefalconEphemeralEncKey) {
-    globalRef.__mergefalconEphemeralEncKey = crypto.randomBytes(32);
-  }
-  return {
-    key: globalRef.__mergefalconEphemeralEncKey,
-    persistent: false,
-  };
 }
 
-export function isEncryptionKeyConfigured(): boolean {
+/** The key made for this installation the first time it is needed; null when data/ can't be written. */
+function ownKey(): string | null {
+  const existing = readKeyFile();
+  if (existing) return existing;
+  try {
+    fs.mkdirSync(DATA_DIR, { recursive: true });
+    fs.writeFileSync(KEY_FILE, `${crypto.randomBytes(32).toString('hex')}\n`, { mode: 0o600, flag: fs.existsSync(KEY_FILE) ? 'w' : 'wx' });
+  } catch {
+    // Another process may have just made it: read it again.
+  }
+  return readKeyFile();
+}
+
+function configuredKey(): string | null {
   const configured = process.env['CONFIG_ENCRYPTION_KEY']?.trim();
-  return Boolean(configured && configured.length >= 16);
+  return configured && configured.length >= 16 ? configured : null;
+}
+
+/**
+ * Derives an AES-256 key from a passphrase with scrypt (v2 payloads). `legacy` is the old plain
+ * SHA-256 derivation, so payloads written by earlier versions still decrypt; they are
+ * re-encrypted on the next save.
+ */
+function deriveKey(passphrase: string, legacy = false): Buffer {
+  const cacheKey = `${legacy ? 'l' : 's'}:${passphrase}`;
+  let key = keyCache.get(cacheKey);
+  if (!key) {
+    key = legacy
+      ? crypto.createHash('sha256').update(passphrase, 'utf8').digest()
+      : crypto.scryptSync(passphrase, KDF_SALT, 32, { N: 1 << 15, r: 8, p: 1, maxmem: 64 * 1024 * 1024 });
+    keyCache.set(cacheKey, key);
+  }
+  return key;
+}
+
+/** CONFIG_ENCRYPTION_KEY, else this installation's own key, else a key that lasts until the server stops. */
+function encryptionKey(): Buffer {
+  const passphrase = configuredKey() ?? ownKey();
+  if (passphrase) return deriveKey(passphrase);
+  return (globalRef.__mergefalconEphemeralEncKey ??= crypto.randomBytes(32));
+}
+
+/** Every key a saved secret may have been written with: the .env key can be added or removed later. */
+function decryptionKeys(legacy: boolean): Buffer[] {
+  const keys = [configuredKey(), readKeyFile()].filter((k) => k !== null).map((k) => deriveKey(k, legacy));
+  if (globalRef.__mergefalconEphemeralEncKey) keys.push(globalRef.__mergefalconEphemeralEncKey);
+  return keys;
+}
+
+/** Whether saved secrets survive a restart. */
+export function isEncryptionKeyConfigured(): boolean {
+  return (configuredKey() ?? ownKey()) !== null;
 }
 
 function encryptSecret(plain: string): string {
   if (!plain) return '';
-  const { key } = getEncryptionKey();
+  const key = encryptionKey();
   const iv = crypto.randomBytes(12);
   const cipher = crypto.createCipheriv('aes-256-gcm', key, iv, { authTagLength: 16 });
   const encrypted = Buffer.concat([cipher.update(plain, 'utf8'), cipher.final()]);
@@ -98,28 +131,18 @@ function decryptSecret(payload: string): string {
   const isV2 = rawParts.length === 4 && rawParts[0] === 'v2';
   const parts = isV2 ? rawParts.slice(1) : rawParts;
   if (parts.length !== 3) return '';
-  try {
-    const [ivHex, tagHex, dataHex] = parts;
-    const tag = Buffer.from(tagHex, 'hex');
-    if (tag.length !== 16) throw new Error('Invalid auth tag length');
-    const { key } = getEncryptionKey(!isV2);
-    const decipher = crypto.createDecipheriv(
-      'aes-256-gcm',
-      key,
-      Buffer.from(ivHex, 'hex'),
-      { authTagLength: 16 }
-    );
-    decipher.setAuthTag(tag);
-    const decrypted = Buffer.concat([
-      decipher.update(Buffer.from(dataHex, 'hex')),
-      decipher.final(),
-    ]);
-    return decrypted.toString('utf8');
-  } catch {
-    throw new Error(
-      'Saved API key could not be decrypted. If the server restarted without CONFIG_ENCRYPTION_KEY, re-enter the API key in Settings.'
-    );
+  const [ivHex, tagHex, dataHex] = parts;
+  const tag = Buffer.from(tagHex, 'hex');
+  for (const key of tag.length === 16 ? decryptionKeys(!isV2) : []) {
+    try {
+      const decipher = crypto.createDecipheriv('aes-256-gcm', key, Buffer.from(ivHex, 'hex'), { authTagLength: 16 });
+      decipher.setAuthTag(tag);
+      return Buffer.concat([decipher.update(Buffer.from(dataHex, 'hex')), decipher.final()]).toString('utf8');
+    } catch {
+      // not this key
+    }
   }
+  throw new Error('Saved API key could not be decrypted, because the encryption key changed. Re-enter the API key in Settings.');
 }
 
 function maskKey(plain: string): string {

@@ -428,10 +428,11 @@ export function RunView({ run, onNew }: { run: MergeRun; onNew?: () => void }) {
   return (
     <div className="space-y-9">
       <p role="status" className={`font-display font-[850] text-2xl ${run.status === 'failed' ? 'text-bad' : running ? '' : 'text-ok'}`}>
-        {text[run.status]}
+        {run.cancelled ? 'Cancelled' : text[run.status]}
       </p>
 
       {running && log}
+      {running && <CancelRun run={run} />}
 
       {shown.map((r, i) => (
         <ResultCard key={`${r.source}-${r.repo}-${i}`} run={run} r={r} />
@@ -464,9 +465,71 @@ export function RunView({ run, onNew }: { run: MergeRun; onNew?: () => void }) {
   );
 }
 
+function CancelRun({ run }: { run: MergeRun }) {
+  const [state, setState] = useState<'idle' | 'cancelling' | 'failed'>('idle');
+  const cancel = async () => {
+    setState('cancelling');
+    try {
+      await api(`/api/projects/${encodeURIComponent(run.projectId)}/merges/${encodeURIComponent(run.id)}/cancel`, { method: 'POST' });
+    } catch {
+      setState('failed'); // when the run has just finished, polling replaces this view
+    }
+  };
+  return (
+    <div className="flex flex-wrap items-center gap-x-5 gap-y-2">
+      <button type="button" className={secondaryButtonClass} disabled={state === 'cancelling'} onClick={() => void cancel()}>
+        {state === 'cancelling' ? <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" /> : <X className="w-4 h-4" aria-hidden="true" />}
+        {state === 'cancelling' ? 'Cancelling…' : 'Cancel run'}
+      </button>
+      <p role={state === 'failed' ? 'alert' : undefined} className={`text-sm ${state === 'failed' ? 'text-bad' : 'text-soft'}`}>
+        {state === 'failed' ? 'Could not cancel. Try again.' : 'What is already pushed or opened on GitHub stays.'}
+      </p>
+    </div>
+  );
+}
+
+const diffLineClass = (line: string) =>
+  line.startsWith('+') ? 'text-ok' : line.startsWith('-') ? 'text-bad' : line.startsWith('@@') || line.startsWith('…') ? 'text-soft' : '';
+
+/** The AI's version of a file, compared with either side of the conflict. */
+function ResolutionChanges({ diff, target, source }: { diff: { againstTarget: string; againstSource: string }; target: string; source: string }) {
+  const [side, setSide] = useState<'againstTarget' | 'againstSource'>('againstTarget');
+  const name = side === 'againstTarget' ? target : source;
+  return (
+    <details className="mt-3">
+      <summary className="see w-fit text-sm">See the code</summary>
+      <div className="mt-3 flex flex-wrap gap-2" role="group" aria-label="Compare the result with">
+        {([['againstTarget', target], ['againstSource', source]] as const).map(([id, label]) => (
+          <button
+            key={id}
+            type="button"
+            aria-pressed={side === id}
+            onClick={() => setSide(id)}
+            className={`min-h-11 rounded-full border-2 px-4 text-sm font-bold [overflow-wrap:anywhere] ${side === id ? 'border-act bg-act text-on-act' : 'border-edge text-ink'}`}
+          >
+            Compared with {label}
+          </button>
+        ))}
+      </div>
+      {diff[side] ? (
+        <pre tabIndex={0} aria-label={`Changes compared with ${name}`} className="code-scroll mt-3 max-h-96 overflow-auto rounded-xl bg-ground px-4 py-3 text-sm leading-relaxed">
+          {diff[side].split('\n').map((line, i) => (
+            <span key={i} className={`block min-h-[1lh] ${diffLineClass(line)}`}>
+              {line}
+            </span>
+          ))}
+        </pre>
+      ) : (
+        <p className="mt-3 text-sm text-soft">The same as the version in {name}.</p>
+      )}
+    </details>
+  );
+}
+
 function ResultCard({ run, r }: { run: MergeRun; r: RepoMergeResult }) {
   const target = r.target ?? run.targetBranch;
   const source = r.source ? sourceDisplay(r.source) : run.sourceBranch;
+  const cancelled = run.cancelled && Boolean(r.error?.startsWith('You cancelled'));
   return (
     <section className="border-t-2 border-line pt-6 animate-rise">
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -475,7 +538,7 @@ function ResultCard({ run, r }: { run: MergeRun; r: RepoMergeResult }) {
           <span className="font-mono text-sm font-normal tracking-normal text-soft">
             {target} ← {source}
           </span>
-          <span className={`font-sans text-sm tracking-normal font-bold ${r.status === 'failed' ? 'text-bad' : 'text-ok'}`}>{RESULT_TEXT[r.status]}</span>
+          <span className={`font-sans text-sm tracking-normal font-bold ${r.status === 'failed' ? 'text-bad' : 'text-ok'}`}>{cancelled ? 'cancelled' : RESULT_TEXT[r.status]}</span>
         </h3>
         {r.prUrl && (
           <a href={r.prUrl} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 text-xs font-bold text-act hover:underline">
@@ -503,6 +566,21 @@ function ResultCard({ run, r }: { run: MergeRun; r: RepoMergeResult }) {
           )}
           {r.mergeAfter?.length ? <> Merge {sentenceList(r.mergeAfter)} first.</> : null}
           {r.includes?.length ? <> It also contains {sentenceList(r.includes)}: merge that first, or merge only this one to land everything together.</> : null}
+        </p>
+      )}
+      {r.heldForReview && (
+        <p className="mt-2 text-sm text-warn max-w-[62ch]">
+          Not pushed directly:{' '}
+          {r.conflicts.some((c) => !/^(high|medium)$/i.test(c.confidence.trim())) ? 'the AI is not confident about a conflict.' : 'it comes after a merge that is waiting for you.'}
+        </p>
+      )}
+      {r.status === 'awaiting_review' && r.prTarget && (
+        <p className="mt-3 flex items-start gap-1.5 rounded-xl bg-panel px-4 py-3 text-sm text-warn">
+          <AlertTriangle className="w-4 h-4 mt-0.5 shrink-0" aria-hidden="true" />
+          <span>
+            On GitHub, pull request #{r.prNumber} merges into <strong>{r.prTarget}</strong>, not {target}.{' '}
+            {r.resolutionBranch ? 'Merge the AI-resolved one instead.' : `Change its target there first, or merging it changes ${r.prTarget}.`}
+          </span>
         </p>
       )}
       {r.error && <p className="mt-2 text-sm text-bad">{r.error}</p>}
@@ -535,6 +613,7 @@ function ResultCard({ run, r }: { run: MergeRun; r: RepoMergeResult }) {
                   {c.kept === 'source' && <span className="ml-2 rounded-full bg-warn px-2.5 py-0.5 font-sans text-xs font-bold text-[#0B2E2C]">Took {source}'s version</span>}
                 </p>
                 <p className="mt-2 whitespace-pre-wrap text-sm max-w-[65ch]">{c.explanation}</p>
+                {c.diff && <ResolutionChanges diff={c.diff} target={r.includes?.length ? `${target} and earlier sources` : target} source={source} />}
               </li>
             ))}
           </ul>

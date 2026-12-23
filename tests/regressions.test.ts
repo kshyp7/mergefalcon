@@ -1,5 +1,5 @@
 /**
- * Bugs found by review, each with the behaviour that must not come back. Real git repositories,
+ * Bugs found by review, each with the behaviour that must not come back, and the controls around AI merges. Real git repositories,
  * a fake GitHub API on this machine and stand-in AI replies: nothing leaves the machine.
  */
 import { after, before, test } from 'node:test';
@@ -21,6 +21,10 @@ const FAKE_TOKEN = `ghp_${'a'.repeat(36)}`;
 const servers: { close: () => unknown }[] = [];
 const apiCalls: { method: string; url: string; body: any }[] = [];
 const aiFiles: string[] = [];
+const aiContexts: { file: string; targetCommits: string[] }[] = [];
+let aiConfidence = 'High';
+let aiThinks: Promise<unknown> | null = null;
+let prTarget: string | null = null;
 const prs: { source: string; target: string; body: string }[] = [];
 
 const fakeAi: MergeAi = {
@@ -32,13 +36,18 @@ const fakeAi: MergeAi = {
   },
   async resolveConflict(ctx) {
     aiFiles.push(ctx.file);
-    return { resolvedContent: `${ctx.target}${ctx.source}`, explanation: 'kept both', confidence: 'High' };
+    aiContexts.push(ctx);
+    if (aiThinks) await aiThinks;
+    return { resolvedContent: `${ctx.target}${ctx.source}`, explanation: 'kept both', confidence: aiConfidence };
   },
 };
 const fakePrs: PullRequestProvider = {
   async ensurePullRequest(p) {
     prs.push({ source: p.source, target: p.target, body: p.body });
     return { number: prs.length, url: `https://github.com/acme/app/pull/${prs.length}`, created: true };
+  },
+  async pullRequestTarget() {
+    return prTarget;
   },
   async isMerged() {
     return true;
@@ -346,4 +355,149 @@ test('Claude: cut off, dropped and refused replies are explained', async () => {
       : stream('{"ok":true}', 'end_turn')
   );
   assert.deepEqual([older.sent.map((s) => s.max_tokens), older.out], [[32_000, 8192], { ok: true }]);
+});
+
+// ---------------------------------------------------------------- controls around AI merges
+
+/** 'one' and 'two' both change a.txt, so the second one conflicts once the first is in. */
+function conflicting() {
+  const r = makeRepo();
+  r.branch('one', 'a.txt', 'one\n');
+  commit(r.clone, 'a.txt', 'ours\n');
+  sh(r.clone, 'push', '-q', 'origin', 'dev');
+  return r;
+}
+
+test('the AI is told why the target changed a conflicting file', async () => {
+  const { project } = conflicting();
+  aiContexts.length = 0;
+  await run(srv, await setUp(srv, project), 'merges', { sources: ['one'], targetBranch: 'dev' });
+  assert.deepEqual(aiContexts[0].targetCommits, ['change a.txt']);
+});
+
+test('the code the AI wrote is kept with the run, and left out of the list', async () => {
+  const { project } = conflicting();
+  const id = await setUp(srv, project);
+  const r = await run(srv, id, 'merges', { sources: ['one'], targetBranch: 'dev' });
+  const { diff } = r.results[0].conflicts[0];
+  assert.match(diff.againstTarget, /^@@ .*\n ours\n\+one$/);
+  assert.match(diff.againstSource, /^@@ .*\n\+ours\n one$/);
+  const list = (await srv.call('GET', `/api/projects/${id}/merges`)).body.runs;
+  assert.equal(list[0].results[0].conflicts[0].file, 'a.txt');
+  assert.equal(list[0].results[0].conflicts[0].diff, undefined);
+});
+
+test('direct push: a low-confidence merge waits for a person, and so does what follows it', async () => {
+  const { project, origin, branch } = conflicting();
+  branch('later', 'c.txt', 'c\n');
+  const before = sh(origin, 'rev-parse', 'dev');
+  const id = await setUp(srv, project, { mergeMode: 'direct' });
+  aiConfidence = 'Low';
+  try {
+    const r = await run(srv, id, 'merges', { sources: ['one', 'later'], targetBranch: 'dev' });
+    assert.equal(r.status, 'succeeded', JSON.stringify(r.steps));
+    assert.deepEqual(r.results.map((x: any) => [x.status, x.heldForReview]), [['awaiting_review', true], ['awaiting_review', true]]);
+    assert.ok(r.results[0].resolutionPrNumber);
+    assert.deepEqual(r.results[1].mergeAfter, [`pull request #${r.results[0].resolutionPrNumber}`]);
+    assert.equal(sh(origin, 'rev-parse', 'dev'), before);
+  } finally {
+    aiConfidence = 'High';
+  }
+  const sure = await run(srv, id, 'merges', { sources: ['one'], targetBranch: 'dev' });
+  assert.equal(sure.results[0].status, 'merged', JSON.stringify(sure.results));
+  assert.notEqual(sh(origin, 'rev-parse', 'dev'), before);
+});
+
+test('a pull request into another branch: approval mode warns, direct push refuses', async () => {
+  const { project, clone, origin, branch } = makeRepo();
+  branch('one', 'b.txt', 'x\n');
+  sh(clone, 'push', '-q', 'origin', 'one:refs/pull/12/head');
+  const before = sh(origin, 'rev-parse', 'dev');
+  const body = { sources: ['https://github.com/acme/app/pull/12'], targetBranch: 'dev' };
+  try {
+    prTarget = 'main';
+    const id = await setUp(srv, project);
+    const warned = await run(srv, id, 'merges', body);
+    assert.equal(warned.results[0].status, 'awaiting_review', JSON.stringify(warned.results));
+    assert.equal(warned.results[0].prTarget, 'main');
+    await srv.call('PUT', `/api/projects/${id}`, { body: { mergeMode: 'direct' } });
+    const refused = await run(srv, id, 'merges', body);
+    assert.equal(refused.status, 'failed');
+    assert.match(refused.results[0].error, /merges into main on GitHub, so it was not pushed to dev/);
+    assert.equal(sh(origin, 'rev-parse', 'dev'), before);
+    prTarget = 'dev';
+    const right = await run(srv, id, 'merges', body);
+    assert.equal(right.results[0].status, 'merged', JSON.stringify(right.results));
+    assert.equal(right.results[0].prTarget, undefined);
+  } finally {
+    prTarget = null;
+  }
+});
+
+test('the target of a pull request is read from GitHub pages', async () => {
+  const { targetFromPullPage } = await import('../server/githubBrowser.ts');
+  assert.equal(targetFromPullPage('{"baseBranch":"release/1.0","headBranch":"x"}'), 'release/1.0');
+  assert.equal(targetFromPullPage('{"baseBranch":"a\\u002fb"}'), 'a/b');
+  assert.equal(targetFromPullPage('<span title="acme/app:main" class="commit-ref base-ref">'), 'main');
+  assert.equal(targetFromPullPage('<html>something else</html>'), null);
+});
+
+async function cancelWhen(id: string, body: unknown, ready: (run: any) => boolean) {
+  const { run: started } = (await srv.call('POST', `/api/projects/${id}/merges`, { body })).body;
+  const get = async () => (await srv.call('GET', `/api/projects/${id}/merges/${started.id}`)).body.run;
+  const until = async (ok: (r: any) => boolean) => {
+    for (let i = 0; i < 200; i++) {
+      const r = await get();
+      if (ok(r)) return r;
+      await new Promise((res) => setTimeout(res, 50));
+    }
+    throw new Error(`timed out: ${JSON.stringify(await get())}`);
+  };
+  await until(ready);
+  const cancel = () => srv.call('POST', `/api/projects/${id}/merges/${started.id}/cancel`);
+  assert.equal((await cancel()).status, 202);
+  const done = await until((r) => r.status !== 'running');
+  assert.equal((await cancel()).status, 409, 'a finished run can not be cancelled');
+  return done;
+}
+
+test('cancel while the AI is working: nothing is pushed and the queue stops', async () => {
+  const { project, clone, origin, branch } = conflicting();
+  branch('later', 'c.txt', 'c\n');
+  const refs = sh(origin, 'for-each-ref');
+  const id = await setUp(srv, project);
+  let answer = () => {};
+  aiThinks = new Promise<void>((r) => (answer = r));
+  try {
+    const r = await cancelWhen(id, { sources: ['one', 'later'], targetBranch: 'dev', onFailure: 'skip' }, (x) => x.steps.some((s: any) => s.message.startsWith('AI is resolving')));
+    assert.deepEqual([r.status, r.cancelled, r.results.length], ['failed', true, 1]);
+    assert.match(r.results[0].error, /^You cancelled this run/);
+    assert.ok(r.steps.some((s: any) => s.message === 'Cancelled: 1 remaining source(s) were not merged.'));
+    assert.equal(sh(origin, 'for-each-ref'), refs);
+    assert.equal(sh(clone, 'worktree', 'list').trim().split('\n').length, 1, 'the temporary folder is gone');
+  } finally {
+    answer();
+    aiThinks = null;
+  }
+  assert.equal((await run(srv, id, 'merges', { sources: ['later'], targetBranch: 'dev' })).status, 'succeeded');
+});
+
+test('cancel while the tests run: the test command and what it started are stopped', async () => {
+  const { project, branch } = makeRepo();
+  branch('one', 'b.txt', 'x\n');
+  const pidFile = path.join(path.dirname(project), 'pid');
+  const id = await setUp(srv, project, { testCommand: `sleep 60 & echo $! > '${pidFile}'; wait` });
+  const r = await cancelWhen(id, { sources: ['one'], targetBranch: 'dev' }, () => fs.existsSync(pidFile) && fs.readFileSync(pidFile, 'utf8').trim() !== '');
+  assert.equal(r.cancelled, true);
+  const pid = Number(fs.readFileSync(pidFile, 'utf8'));
+  let alive = true;
+  for (let i = 0; i < 40 && alive; i++) {
+    try {
+      process.kill(pid, 0);
+      await new Promise((res) => setTimeout(res, 50));
+    } catch {
+      alive = false;
+    }
+  }
+  assert.equal(alive, false);
 });
