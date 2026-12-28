@@ -7,7 +7,6 @@
  *     data-w            thread thickness in px
  *   data-stop="name"  where a thread with stop: name ends
  *   data-ring="state" a ring around the rope at this element's height: ok | bad | busy | idle | off
- *   data-knot         the box where knotted threads tangle
  *   data-weave        a line of big type the threads weave through
  */
 import { pluckSound } from './sound.ts';
@@ -25,8 +24,6 @@ export interface ThreadSpec {
   /** Name of the data-stop this thread has reached; without it the thread runs to the end. */
   stop?: string;
   frayed?: boolean;
-  /** Runs through the knot box, tangled or already loose. */
-  knot?: 'tight' | 'loose';
 }
 
 interface Thread {
@@ -38,10 +35,7 @@ interface Thread {
   disp: Float32Array;
   vel: Float32Array;
   cut: number;
-  via: number;
-  tight: number;
   fray: number;
-  side: number;
 }
 
 interface Group {
@@ -81,7 +75,6 @@ export class LoomEngine {
   private pulls = new Map<string, number>();
   private rings: { y: number; state: string; group: string }[] = [];
   private weave: { top: number; bottom: number }[] = [];
-  private knot: { cx: number; y: number; w: number; h: number } | null = null;
   private w = 0;
   private h = 0;
   private dpr = 1;
@@ -127,7 +120,6 @@ export class LoomEngine {
     const size = new Map<string, number>();
     for (const s of specs) size.set(s.group, (size.get(s.group) ?? 0) + 1);
     const at = new Map<string, number>();
-    let knots = 0;
     const next = specs.map((spec, order): Thread => {
       const k = at.get(spec.group) ?? 0;
       at.set(spec.group, k + 1);
@@ -136,9 +128,8 @@ export class LoomEngine {
       const old = byId.get(spec.id);
       const t: Thread = old ?? {
         spec, order, alive: true, uAll, uGroup, disp: new Float32Array(this.nodes), vel: new Float32Array(this.nodes),
-        cut: 0, via: 0, tight: 1, fray: 0, side: -1,
+        cut: 0, fray: 0,
       };
-      if (spec.knot) t.side = knots++ % 2 ? 1 : -1;
       t.spec = spec;
       t.order = order;
       t.alive = true;
@@ -225,8 +216,6 @@ export class LoomEngine {
       const b = box(el);
       return { top: b.y - 6, bottom: b.y + b.h + 6 };
     });
-    const knot = all('[data-knot]')[0];
-    this.knot = knot ? box(knot) : null;
     this.tagY = Number(host.dataset.tagY ?? 86);
     const css = getComputedStyle(host);
     for (const k of Object.keys(this.colors) as (keyof typeof this.colors)[]) this.colors[k] = css.getPropertyValue(`--color-${k}`).trim();
@@ -299,28 +288,10 @@ export class LoomEngine {
       const e = 1 - (t.cut - y) / 90;
       if (e > 0) x += (t.uGroup - 0.5 + (g.members < 2 ? 0.12 : 0)) * Math.min(130, 40 + sp * 2) * e * e * t.fray * (1 - m * 0.2);
     }
-    let yy = y;
-    let ww = w;
-    if (t.via > 0.01 && this.knot) {
-      const k = this.knot;
-      const R = Math.min(70, k.h * 0.4);
-      if (y > k.y - R && y < k.y + k.h + R) {
-        const e = smooth((y - k.y + R) / R) * smooth((k.y + k.h + R - y) / R) * smooth(t.via);
-        const p = clamp((y - k.y) / k.h, 0, 1);
-        const th = p * Math.PI * 2;
-        const win = Math.sin(Math.PI * p) ** 1.6 * t.tight;
-        const A = k.w * 0.4;
-        const loop = t.side > 0 ? Math.sin(th * 2.5 + 0.6) * 0.8 + Math.sin(th * 4) * 0.3 : Math.cos(th * 3) * 0.75 - Math.sin(th * 1.5) * 0.4;
-        x = lerp(x, k.cx + t.side * 12 + win * A * loop, e);
-        yy += win * e * (t.side > 0 ? Math.sin(th * 3.5) : Math.cos(th * 3 + 1)) * k.h * 0.19;
-        ww = lerp(w, val(g.wt) * 1.35, e);
-        if (e > 0.5) z = 3 + t.side * Math.sin(th * 7 + 1) * win;
-      }
-    }
     this.pos.x = x + d;
-    this.pos.y = yy;
+    this.pos.y = y;
     this.pos.z = z;
-    this.pos.w = ww;
+    this.pos.w = w;
     return true;
   }
 
@@ -356,11 +327,8 @@ export class LoomEngine {
       const gap = goal - t.cut;
       // Follow a hand exactly; travel longer distances at a pace the eye can follow.
       t.cut = still || (this.pulls.get(t.spec.stop ?? '') && Math.abs(gap) < 60) ? goal : t.cut + clamp(gap * 0.09, -70, 70) * dt;
-      t.via = ease(t.via, t.alive && t.spec.knot ? 1 : 0, 0.07);
-      if (t.via < 0.02) t.tight = 1;
-      else if (t.spec.knot) t.tight = ease(t.tight, t.spec.knot === 'tight' ? 1 : 0, 0.055);
       t.fray = ease(t.fray, t.spec.frayed ? 1 : 0, 0.12);
-      if (Math.abs(gap) > 1 || Math.abs(t.via - (t.spec.knot ? 1 : 0)) > 0.02) moving = true;
+      if (Math.abs(gap) > 1) moving = true;
       if (still) continue;
       let energy = 0;
       for (let s = 0; s < 3; s++) {
@@ -415,7 +383,6 @@ export class LoomEngine {
 
     const shapes: { z: number; draw: () => void }[] = [];
     const from = Math.max(0, Math.floor(top / STEP) * STEP);
-    const k = this.knot;
     for (const t of this.threads) {
       const end = Math.min(bottom, t.cut);
       if (end <= from) continue;
@@ -437,7 +404,7 @@ export class LoomEngine {
         }
         cur!.p.push(this.pos.x, this.pos.y);
         if (yy === end) break;
-        y += t.via > 0.02 && k && y > k.y - 20 && y < k.y + k.h + 20 ? 3 : STEP;
+        y += STEP;
       }
     }
 

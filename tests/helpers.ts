@@ -4,12 +4,16 @@ import path from 'node:path';
 import type { AddressInfo } from 'node:net';
 import type { Server } from 'node:http';
 
-/** Isolated env for every test process: temp SQLite dir and a fixed encryption key. */
+/** A stand-in for the GitHub CLI: tests never start the real one, which may be signed in. */
+export const FAKE_GH = path.resolve(import.meta.dirname, 'fixtures/fakeGh.mjs');
+
+/** Isolated env for every test process: temp SQLite dir and a stand-in gh. */
 export function prepareTestEnv(): string {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mergefalcon-test-'));
   process.env['MERGEFALCON_DATA_DIR'] = dir;
-  process.env['CONFIG_ENCRYPTION_KEY'] = 'test-encryption-passphrase-1234';
-  delete process.env['AI_ALLOWED_PRIVATE_HOSTS'];
+  process.env['MERGEFALCON_VITE_CACHE'] = 'node_modules/.vite-test';
+  process.env['MERGEFALCON_GH_PATH'] = FAKE_GH;
+  process.env['FAKE_GH_HOME'] = fs.mkdtempSync(path.join(os.tmpdir(), 'mergefalcon-fake-gh-'));
   return dir;
 }
 

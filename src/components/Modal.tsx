@@ -26,14 +26,14 @@ if (typeof window !== 'undefined') {
   );
 }
 
-const FOCUSABLE = 'a[href], button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), summary';
+const FOCUSABLE = 'a[href], button:not(:disabled), input:not(:disabled), textarea:not(:disabled), summary';
 
 export function Modal({ title, onClose, children, locked = false, stage, lit = false }: ModalProps) {
   const panelRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     const previouslyFocused = document.activeElement as HTMLElement | null;
-    panelRef.current?.querySelector<HTMLElement>('[data-content] :is(input, select, textarea, button):not(:disabled)')?.focus({ preventScroll: true });
+    panelRef.current?.querySelector<HTMLElement>('[data-content] :is(input, textarea, button):not(:disabled)')?.focus({ preventScroll: true });
     document.body.style.overflow = 'hidden';
     return () => {
       document.body.style.overflow = '';

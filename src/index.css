@@ -100,13 +100,40 @@
   strong {
     font-weight: 700;
   }
-  button:not(:disabled), select:not(:disabled), a[href], summary {
+  button:not(:disabled), a[href], summary {
     cursor: pointer;
   }
   :focus-visible {
     outline: 3px solid var(--color-act);
     outline-offset: 3px;
   }
+  /* Our own tick boxes, the same in every browser. */
+  input:is([type="checkbox"], [type="radio"]) {
+    appearance: none;
+    display: inline-grid;
+    place-items: center;
+    flex-shrink: 0;
+    width: 1.25rem;
+    height: 1.25rem;
+    border: 2px solid var(--color-edge);
+    border-radius: 6px;
+    background: var(--color-panel);
+    cursor: pointer;
+  }
+  input[type="radio"] { border-radius: 50%; }
+  input:is([type="checkbox"], [type="radio"])::before {
+    content: "";
+    width: 0.7rem;
+    height: 0.7rem;
+    background: var(--color-on-act);
+    clip-path: polygon(14% 47%, 3% 60%, 39% 93%, 98% 21%, 85% 9%, 37% 68%);
+    visibility: hidden;
+  }
+  input[type="radio"]::before { width: 0.45rem; height: 0.45rem; border-radius: 50%; clip-path: none; }
+  input:is([type="checkbox"], [type="radio"]):checked { border-color: var(--color-act); background: var(--color-act); }
+  input:is([type="checkbox"], [type="radio"]):checked::before { visibility: visible; }
+  input:is([type="checkbox"], [type="radio"]):disabled { opacity: 0.5; cursor: not-allowed; }
+  input[type="search"]::-webkit-search-cancel-button { display: none; }
   ::selection {
     background: var(--color-act);
     color: var(--color-on-act);
@@ -159,11 +186,6 @@
     padding: 0.55rem 0.95rem;
     color: var(--color-ink);
     transition: border-color 0.15s;
-  }
-  select.field {
-    appearance: none;
-    padding-right: 2.6rem;
-    background: var(--color-panel) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='9' fill='none' stroke='%23A9CBC1' stroke-width='2.5' stroke-linecap='round'%3E%3Cpath d='m2 2 5 5 5-5'/%3E%3C/svg%3E") no-repeat right 1rem center;
   }
   .field:focus { outline: none; border-color: var(--color-act); }
 

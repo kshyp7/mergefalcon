@@ -66,7 +66,7 @@ test('private files are not served, however the address is written', async () =>
       assert.equal(r.body.includes(SECRET), false, `${route} (${r.status})`);
     }
   }
-  assert.equal((await get('/server/appStore.ts')).body.includes('KDF_SALT'), false, 'server code');
+  assert.equal((await get('/server/appStore.ts')).body.includes('DatabaseSync'), false, 'server code');
 });
 
 test('other localhost pages may not read responses', async () => {

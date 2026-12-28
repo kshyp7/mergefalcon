@@ -13,39 +13,35 @@ interface MergeStageProps {
   sources: string[];
   target: string;
   run: MergeRun | null;
-  /** Known before the run only; afterwards the log says whether tests ran. */
-  hasTests?: boolean;
 }
 
 const RING_TOP = [52, 62, 72];
-const RING_LABEL = ['No conflict left', 'Syntax', 'Your tests'];
+const RING_LABEL = ['No conflicts', 'Checks and approval', 'Merged on GitHub'];
 const STATE_TEXT: Record<RingState, string> = { ok: 'passed', bad: 'failed', busy: 'checking', idle: 'waiting', off: 'not set' };
 
 /**
  * The run as a rope. Each source is a thread: it waits at the top, moves down as its merge advances,
- * tangles with the target while the AI resolves a conflict, frays at the ring it failed, and ends in the handle.
+ * frays at the ring it failed, and ends in the handle.
  */
-export function MergeStage({ kind, sources, target, run, hasTests }: MergeStageProps) {
+export function MergeStage({ kind, sources, target, run }: MergeStageProps) {
   const progress = run ? runProgress(run) : null;
   const names = run ? run.sources : sources;
   const landed = run ? hasLanded(run) : false;
   const [opened, setOpened] = useState<string[]>([]);
 
-  const knotted = progress?.sources.findIndex((s) => s.knot) ?? -1;
-  const knot = progress?.sources[knotted]?.knot ?? undefined;
-  const merge = kind === 'merge';
+  const merge = kind !== 'pull_requests';
 
   const threads: ThreadSpec[] = names.map((name, i) => {
     const s = progress?.sources[i];
     const base = { id: `s${i}`, group: 'run', color: threadColor(i), tag: tagText(name) };
-    if (!s || s.state === 'waiting' || s.state === 'skipped') return { ...base, stop: 'start', frayed: s?.state === 'skipped' };
+    if (!s || s.state === 'waiting') return { ...base, stop: 'start', frayed: false };
     if (s.state === 'done') return { ...base, stop: 'end' };
     const at = !merge ? 1 : Math.min(2, s.stage);
     if (s.state === 'failed') return { ...base, stop: at < 0 ? 'gate' : `after${at}`, frayed: true };
-    return { ...base, stop: at < 0 ? 'gate' : `ring${at}`, ...(s.knot ? { knot: s.knot } : {}) };
+    return { ...base, stop: at < 0 ? 'gate' : `ring${at}` };
   });
   // The target runs all the way: it is what everything is merged into.
-  threads.push({ id: 'target', group: 'run', color: TARGET_COLOR, tag: tagText(target), stop: run ? 'end' : 'start', ...(knot ? { knot } : {}) });
+  threads.push({ id: 'target', group: 'run', color: TARGET_COLOR, tag: tagText(target), stop: run ? 'end' : 'start' });
 
   const status = run?.status;
   const before = useRef(status);
@@ -56,45 +52,38 @@ export function MergeStage({ kind, sources, target, run, hasTests }: MergeStageP
   }, [status]);
 
   // The pull requests waiting for a person, in order.
-  const waiting = (run?.results ?? []).flatMap((r) => {
-    if (r.status === 'awaiting_review') return r.resolutionPrUrl ? [{ url: r.resolutionPrUrl, n: r.resolutionPrNumber }] : r.prUrl ? [{ url: r.prUrl, n: r.prNumber }] : [];
-    return r.status === 'pr_opened' && r.prUrl ? [{ url: r.prUrl, n: r.prNumber }] : [];
-  });
+  const waiting = (run?.results ?? []).flatMap((r) => ((r.status === 'pr_opened' || r.status === 'conflict' || r.status === 'blocked') && r.prUrl ? [{ url: r.prUrl, n: r.prNumber }] : []));
   const next = waiting.find((w) => !opened.includes(w.url)) ?? waiting[0];
   const left = waiting.filter((w) => !opened.includes(w.url)).length;
   const pullable = Boolean(next) && status !== 'running';
 
   const [word, caption] = !run
-    ? [names.length ? 'Ready' : 'Empty', names.length ? `Into ${target}` : 'Add a pull request and its thread drops in.']
+    ? [names.length ? 'Ready' : 'Empty', names.length ? `Into ${target}` : kind === 'create_merge' ? 'Add a branch and its thread drops in.' : 'Add a pull request and its thread drops in.']
     : status === 'running'
-      ? ['…', kind === 'review' ? 'Reading the changes' : `Into ${target}`]
+      ? ['…', `Into ${target}`]
       : landed
         ? ['Merged', `${target} has it.`]
         : pullable
-          ? ['Pull', `${left > 0 ? `Opens #${next!.n} on GitHub.${left > 1 ? ` ${left} to go.` : ''}` : 'All opened.'} Nothing lands until you merge there.`]
+          ? ['Pull', `${left > 0 ? `Opens #${next!.n} on GitHub.${left > 1 ? ` ${left} to go.` : ''}` : 'All opened.'} ${merge ? 'It needs you there.' : 'Nothing lands until you merge there.'}`]
           : status === 'failed'
             ? ['Stopped', `${target} was not changed by what failed.`]
-            : ['Done', kind === 'review' ? 'Nothing was merged or pushed.' : `${target} is up to date.`];
+            : ['Done', `${target} is up to date.`];
 
   const rings: { k: number; label: string; state: RingState }[] = merge
-    ? RING_LABEL.map((label, k) => {
-        const known = progress && !(k === 2 && hasTests && status === 'running' && progress.rings[2] === 'off');
-        return { k, label, state: known ? progress.rings[k] : k === 2 && !hasTests ? 'off' : 'idle' };
-      })
-    : [{ k: 1, label: kind === 'review' ? 'AI review' : 'Opens on GitHub', state: progress ? progress.rings[1] : 'idle' }];
+    ? RING_LABEL.map((label, k) => ({ k, label, state: progress ? progress.rings[k] : 'idle' }))
+    : [{ k: 1, label: 'Opens on GitHub', state: progress ? progress.rings[1] : 'idle' }];
 
   return (
     <Loom threads={threads} tagY={42} className="h-full overflow-hidden">
       <div className="absolute inset-x-[7%] top-0 h-[22%]" data-rope="" data-flat="group" data-w="8" aria-hidden="true" />
       <span className="absolute top-[24%]" data-stop="start" aria-hidden="true" />
       <span className="absolute top-[36%]" data-stop="gate" aria-hidden="true" />
-      <div className="absolute left-[48%] right-[9%] top-[24%] h-[17%]" data-knot aria-hidden="true" />
       <div className="absolute left-[24%] w-11 -ml-[22px] top-[38%] h-[44%]" data-rope="" data-w="7" aria-hidden="true" />
       <ul aria-label="Checks">
         {rings.map((r) => (
           <li key={r.k} className="absolute left-[calc(24%+56px)] right-4 -translate-y-1/2" style={{ top: `${RING_TOP[r.k]}%` }} data-ring={r.state}>
             <span className={`font-display font-[750] text-[clamp(1rem,1.7vw,1.5rem)] leading-tight ${r.state === 'bad' ? 'text-bad' : r.state === 'off' ? 'text-soft' : ''}`}>{r.label}</span>{' '}
-            <span className="text-sm text-soft">{!merge && r.state === 'ok' ? 'done' : STATE_TEXT[r.state]}</span>
+            <span className="text-sm text-soft">{!merge && r.state === 'ok' ? 'done' : merge && r.state === 'bad' && names.length > 1 ? 'not all passed' : STATE_TEXT[r.state]}</span>
           </li>
         ))}
       </ul>

@@ -10,7 +10,7 @@ import type express from 'express';
  * 2. Origin check (CSRF): every state-changing /api request must come from the app's own page.
  *
  * Together with binding to 127.0.0.1 (server.ts), only this machine's own MergeFalcon page can
- * change projects, AI settings or start merges.
+ * change projects or start merges.
  */
 
 const LOOPBACK_NAMES = new Set(['localhost', '127.0.0.1', '[::1]', '::1']);

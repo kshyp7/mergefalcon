@@ -1,10 +1,10 @@
 /**
  * Records the demo video and takes the screenshots in docs/media/, from demo mode
- * (sample repositories, demo AI, demo GitHub: nothing leaves this machine).
+ * (made-up repositories and a stand-in GitHub: nothing leaves this machine).
  *
  *   npm run build && npm run demo:record
  *
- * Needs Playwright's Chromium (npm run setup:browser). ffmpeg, if installed, turns the
+ * Needs Playwright's Chromium (npx playwright install chromium). ffmpeg, if installed, turns the
  * recording into an MP4; otherwise the WebM is kept.
  */
 import { execFileSync } from 'node:child_process';
@@ -15,7 +15,6 @@ import { startDemo } from './demoServer.ts';
 
 const OUT = path.resolve('docs/media');
 const SIZE = { width: 1280, height: 800 };
-const started = Date.now();
 
 /** A visible cursor, click ripples and a caption bar: video only, hidden for screenshots. */
 const OVERLAY = `
@@ -67,7 +66,6 @@ async function shot(page: Page, name: string, target?: Locator): Promise<void> {
   // Element shots for cards; full-window shots otherwise (dialogs included, so they keep their context).
   if (target) await target.screenshot({ path: file });
   else await page.screenshot({ path: file });
-  console.log(`  ${((Date.now() - started) / 1000).toFixed(1)}s`);
   await page.evaluate(() => document.documentElement.classList.remove('demo-clean'));
   console.log(`  screenshot ${path.relative(process.cwd(), file)}`);
 }
@@ -90,6 +88,7 @@ async function waitForRun(page: Page): Promise<void> {
 
 async function main(): Promise<void> {
   fs.mkdirSync(OUT, { recursive: true });
+  process.env['MERGEFALCON_POLL_MS'] = '700'; // the stand-in GitHub needs no long waits
   const videoDir = fs.mkdtempSync(path.join(OUT, '.video-'));
   const demo = await startDemo(3101);
   console.log(`Demo running at ${demo.url}`);
@@ -99,81 +98,72 @@ async function main(): Promise<void> {
   const page = await context.newPage();
 
   try {
+    const dialog = page.getByRole('dialog');
+
     // 1. Dashboard
     await page.goto(demo.url);
     await page.getByText('Acme Shop').first().waitFor();
-    await caption(page, 'MergeFalcon: merge many pull requests across repositories, with AI fixing the conflicts.', 3200);
+    await caption(page, 'MergeFalcon: create and merge many GitHub pull requests, across all your repositories.', 3400);
     await shot(page, '01-dashboard');
 
-    // 2. Project setup
-    await caption(page, 'Each project is a playbook: stack, environment branches, repositories, team and rules.', 800);
-    await click(page, page.getByText('Acme Shop').first(), 1500);
-    await shot(page, '02-project-environment');
-    const safety = page.locator('fieldset', { hasText: 'Merge safety' });
-    await safety.scrollIntoViewIfNeeded();
-    await page.mouse.move(400, 500, { steps: 10 });
-    await caption(page, 'Human approval is the default: MergeFalcon never pushes to your branch. A test command must pass first.', 3600);
-    await shot(page, '03-merge-safety', safety);
-
+    // 2. Project
+    await click(page, page.getByRole('button', { name: 'Open Acme Shop' }), 1500);
+    await caption(page, 'A project is a group of repositories, and the branches you merge into.', 2600);
+    await shot(page, '02-project');
+    await click(page, page.getByRole('button', { name: /Add repositories/ }), 1500);
+    await page.getByRole('heading', { name: 'Environment' }).evaluate((el) => window.scrollTo({ top: el.getBoundingClientRect().top + window.scrollY - 110 }));
+    await caption(page, 'Pick repositories from your GitHub account. No folders and no git setup.', 3000);
+    await shot(page, '03-environment');
     await page.evaluate(() => window.scrollTo({ top: 0, behavior: 'smooth' }));
-    await page.waitForTimeout(500);
-    await click(page, page.getByRole('tab', { name: 'Teams' }).or(page.getByRole('button', { name: 'Teams' })).first(), 900);
-    await caption(page, 'Team members with a GitHub username are asked to review what the AI resolved.', 2600);
-    await shot(page, '04-teams');
-    await click(page, page.getByRole('tab', { name: 'Project Description' }).or(page.getByRole('button', { name: 'Project Description' })).first(), 900);
-    await caption(page, 'The AI reads the project rules before it resolves a conflict.', 2600);
-    await shot(page, '05-description');
+    await page.waitForTimeout(800);
 
-    // 3. Merge queue from open pull requests
-    await click(page, page.getByRole('button', { name: 'Complete Git Merge' }).first(), 1000);
-    await caption(page, 'Pick the open pull requests from GitHub. No copy-pasting links.', 600);
-    await click(page, page.getByRole('button', { name: /Pick from open pull requests/ }), 1800);
-    await shot(page, '06-pick-pull-requests');
-    await click(page, page.getByRole('button', { name: /Select all/ }), 500);
-    await click(page, page.getByRole('button', { name: /in this order/ }), 900);
-    await caption(page, 'Four pull requests in two repositories, merged in order into development.', 2600);
-    await shot(page, '07-merge-queue');
-    await caption(page, 'Start the queue…', 300);
-    await click(page, page.getByRole('button', { name: /^Merge \d+ in order$/ }), 1000);
-    await caption(page, 'Each one: fetch, open the pull request, merge in a temporary worktree, validate, run the tests.', 400);
+    // 3. Create pull requests
+    await click(page, page.getByRole('button', { name: 'Create pull requests' }), 1300);
+    await caption(page, 'Create pull requests in bulk: tick repositories, source branches and targets.', 300);
+    const pick = async (field: RegExp, options: string[]) => {
+      const box = dialog.getByLabel(field).first();
+      await click(page, box, 500);
+      for (const name of options) await click(page, page.getByRole('option', { name }).first(), 350);
+      await click(page, box, 400); // closes the list
+    };
+    await pick(/^Repositories/, ['acme/shop-web']);
+    await pick(/^Source branches/, ['chore/logging', 'feature/dark-mode', 'fix/tax-rounding']);
+    await dialog.getByRole('button', { name: /^Create 3 pull requests$/ }).scrollIntoViewIfNeeded();
+    await caption(page, 'You see every pull request before it is created.', 3000);
+    await dialog.getByLabel(/^Repositories/).first().scrollIntoViewIfNeeded();
+    await shot(page, '04-create-pull-requests');
+    await click(page, dialog.getByRole('button', { name: /^Create 3 pull requests$/ }), 600);
     await waitForRun(page);
-    await caption(page, 'Done. The conflict in #13 was resolved by the AI and validated. Nothing was pushed to development.', 3200);
-    await shot(page, '08-run-result');
-    const conflictCard = page.getByRole('dialog').getByText('src/pricing.js').first();
-    if (await conflictCard.count()) {
-      await conflictCard.scrollIntoViewIfNeeded();
-      await page.waitForTimeout(400);
-      await caption(page, 'For every file: what each branch intended, the confidence, and a new pull request to approve.', 3600);
-      await shot(page, '09-conflict-resolution');
-    }
+    await caption(page, 'Created. Nothing was merged.', 2600);
     await page.keyboard.press('Escape');
     await page.waitForTimeout(800);
 
-    // 4. AI review
-    await click(page, page.getByRole('button', { name: 'AI review' }).first(), 900);
-    await click(page, page.getByRole('button', { name: /Pick from open pull requests/ }), 1600);
-    await click(page, page.getByRole('dialog').getByText('Discount codes (max 50%)'), 400);
-    await click(page, page.getByRole('button', { name: /in this order/ }), 600);
-    const repoSelect = page.locator('#review-repo');
-    if (await repoSelect.count()) await repoSelect.selectOption({ label: 'api' }).catch(() => undefined);
-    await caption(page, 'AI review: findings by severity, with a fix for each. Post them on GitHub only if you want.', 400);
-    await click(page, page.getByRole('dialog').getByRole('button', { name: /^Review( \d+)?$/ }), 800);
+    // 4. Merge pull requests
+    await click(page, page.getByRole('button', { name: 'Merge pull requests' }).first(), 1500);
+    await dialog.getByText('conflicts', { exact: true }).waitFor();
+    await caption(page, 'All open pull requests, by repository. The ones with conflicts are tagged.', 3200);
+    await click(page, dialog.getByRole('button', { name: /^Select all \(/ }), 700);
+    await shot(page, '05-merge-pull-requests');
+    await caption(page, 'They merge in the order you tick them. The arrow opens one on GitHub, to review it.', 3200);
+    await click(page, dialog.getByRole('button', { name: /^Merge 8/ }), 900);
+    await caption(page, 'Nothing is merged before you confirm the full list.', 2800);
+    await shot(page, '06-confirm');
+    await click(page, dialog.getByRole('button', { name: /^Yes, merge all 8$/ }), 600);
+    await caption(page, 'Each one is checked again just before its turn. GitHub does the merging, so its rules still apply.', 400);
     await waitForRun(page);
-    await page.waitForTimeout(1500);
-    await shot(page, '10-ai-review');
+    await caption(page, 'Conflicts and missing approvals are skipped and listed for you. The others are merged.', 4200);
+    await shot(page, '07-run-result');
     await page.keyboard.press('Escape');
     await page.waitForTimeout(700);
 
     // 5. Activity and settings
-    await page.getByText('Activity').scrollIntoViewIfNeeded();
-    await caption(page, 'Every run is kept with its full log, under Activity.', 2400);
-    await shot(page, '11-activity');
-    await click(page, page.getByRole('button', { name: 'Settings' }).or(page.getByRole('link', { name: 'Settings' })).first(), 1200);
-    const gh = page.locator('section', { hasText: 'GitHub login' });
-    await gh.scrollIntoViewIfNeeded();
-    await caption(page, 'Connect GitHub with a browser sign-in or a fine-grained token. Keys are encrypted on your machine.', 3400);
-    await shot(page, '12-github-login', gh);
-    await caption(page, 'MergeFalcon: open source, runs only on your machine. npm run demo to try it in a minute.', 3400);
+    await page.getByRole('heading', { name: 'Activity' }).scrollIntoViewIfNeeded();
+    await caption(page, 'Every run is kept with its log, only on your computer.', 2600);
+    await shot(page, '08-activity');
+    await click(page, page.getByRole('link', { name: 'Settings', exact: true }), 1200);
+    await caption(page, 'Sign in with the GitHub CLI. It is set up for you, and MergeFalcon never sees your token.', 3400);
+    await shot(page, '09-github-login');
+    await caption(page, 'MergeFalcon: free, open source, and runs only on your machine.', 3200);
   } finally {
     const video = page.video();
     await context.close();

@@ -2,7 +2,6 @@ import { useCallback, useEffect, useState } from 'react';
 import { Volume2, VolumeX } from 'lucide-react';
 import { DashboardView } from './components/DashboardView.tsx';
 import { ProjectDetailsView } from './components/ProjectDetailsView.tsx';
-import { SettingsView } from './components/SettingsView.tsx';
 import { GithubLoginCard } from './components/GithubLoginCard.tsx';
 import { Loom } from './components/Loom.tsx';
 import { api } from './lib/api.ts';
@@ -30,22 +29,20 @@ function navigate(path: string) {
 }
 
 interface ShellStatus {
-  ai: { configured: boolean; model: string | null };
-  github: { connected: boolean; username: string | null; method: 'token' | 'browser' | null };
+  github: { connected: boolean; username: string | null; demo?: boolean };
 }
 
-/** AI and GitHub status for the top bar; refreshed on every page change and every 20 s. */
+/** GitHub status for the top bar; refreshed on every page change and every 20 s. */
 function useShellStatus(routeKey: string): ShellStatus | null {
   const [status, setStatus] = useState<ShellStatus | null>(null);
   useEffect(() => {
     let cancelled = false;
     const load = () =>
-      void Promise.all([
-        api<{ aiConfigured: boolean; aiModel: string | null }>('/api/health').catch(() => ({ aiConfigured: false, aiModel: null })),
-        api<ShellStatus['github']>('/api/github-status').catch(() => ({ connected: false, username: null, method: null })),
-      ]).then(([h, g]) => {
-        if (!cancelled) setStatus({ ai: { configured: h.aiConfigured, model: h.aiModel }, github: g });
-      });
+      void api<ShellStatus['github']>('/api/github-status')
+        .catch(() => ({ connected: false, username: null }))
+        .then((github) => {
+          if (!cancelled) setStatus({ github });
+        });
     load();
     const timer = window.setInterval(load, 20_000);
     return () => {
@@ -77,7 +74,7 @@ export default function App() {
     <div className="min-h-screen">
       <TopBar route={route} status={status} />
       <main key={routeKey}>
-        {route.page === 'dashboard' && <DashboardView onOpenProject={openProject} />}
+        {route.page === 'dashboard' && <DashboardView onOpenProject={openProject} signedIn={status?.github.connected ?? null} />}
         {route.page === 'project' && <ProjectDetailsView projectId={route.id} onBack={goDashboard} />}
         {route.page === 'settings' && <SettingsPage status={status} />}
       </main>
@@ -88,17 +85,15 @@ export default function App() {
 function TopBar({ route, status }: { route: Route; status: ShellStatus | null }) {
   const [sound, setSoundState] = useState(soundOn);
   const pill = 'pointer-events-auto rounded-full bg-ground';
-  const github = !status ? 'Checking…' : !status.github.connected ? 'Not connected' : status.github.username ? `@${status.github.username}` : 'Connected';
-  const ai = !status ? 'Checking…' : status.ai.configured ? (status.ai.model ?? 'Configured') : 'Not set up';
+  const github = !status ? 'Checking…' : status.github.demo ? 'Demo mode' : !status.github.connected ? 'Not connected' : status.github.username ? `@${status.github.username}` : 'Connected';
   return (
     <header className="fixed z-30 top-3 sm:top-4 inset-x-[max(12px,calc(5vw-1rem))] flex items-center gap-1 sm:gap-2 pointer-events-none">
       <a href="#/" aria-label="MergeFalcon dashboard" className={`${pill} mr-auto px-4 py-2.5 font-display font-[850] text-[1.15rem] tracking-tight`}>
         MergeFalcon
       </a>
       <nav aria-label="Primary" className="contents">
-        <a href="#/settings" className={`${pill} hidden md:flex items-center gap-5 px-4 py-2.5 text-sm`} aria-label={`Connections. AI: ${ai}. GitHub: ${github}.`}>
-          <Connection label="AI" text={ai} ok={status ? status.ai.configured : null} />
-          <Connection label="GitHub" text={github} ok={status ? status.github.connected : null} />
+        <a href="#/settings" className={`${pill} hidden md:flex items-center gap-5 px-4 py-2.5 text-sm`} aria-label={`Connections. GitHub: ${github}.`}>
+          <Connection label="GitHub" text={github} ok={status ? status.github.connected && !status.github.demo : null} />
         </a>
         <button
           type="button"
@@ -131,22 +126,18 @@ function Connection({ label, text, ok }: { label: string; text: string; ok: bool
   );
 }
 
-/** Two connections, two ropes: each one is whole when it is set up and frayed when it isn't. */
+/** The GitHub connection as a rope: whole when signed in, frayed when not. */
 function SettingsPage({ status }: { status: ShellStatus | null }) {
-  const noop = useCallback(() => undefined, []);
-  const strands = (group: string, first: number, ok: boolean | undefined, tag: string) =>
-    [0, 1, 2, 3].map((i) => ({ id: `${group}${i}`, group, color: threadColor(first + i), ...(i === 0 ? { tag } : {}), ...(ok === false ? { stop: `${group}-off`, frayed: true } : {}) }));
+  const off = status?.github.connected === false;
+  const strands = [0, 1, 2, 3].map((i) => ({ id: `github${i}`, group: 'github', color: threadColor(5 + i), ...(i === 0 ? { tag: 'GitHub' } : {}), ...(off ? { stop: 'github-off', frayed: true } : {}) }));
   return (
-    <Loom threads={[...strands('ai', 0, status?.ai.configured, 'AI'), ...strands('github', 5, status?.github.connected, 'GitHub')]} tagY={100}>
+    <Loom threads={strands} tagY={100}>
       <div className="page-gutter pt-32 pb-24">
         <div className="gutter" aria-hidden="true">
-          <div className="absolute inset-y-0 left-0 w-[34%]" data-rope="ai" data-w="6" />
           <div className="absolute inset-y-0 right-0 w-[34%]" data-rope="github" data-w="6" />
-          <span className="absolute top-72" data-stop="ai-off" />
           <span className="absolute bottom-64" data-stop="github-off" />
         </div>
         <div className="min-w-0 space-y-20">
-          <SettingsView onActiveAiChange={noop} />
           <GithubLoginCard />
         </div>
       </div>

@@ -4,18 +4,7 @@ import fs from 'fs';
 import http from 'http';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import {
-  activateAiProvider,
-  deleteAiProvider,
-  getAiProviderInternalById,
-  isEncryptionKeyConfigured,
-  listAiProvidersPublic,
-  upsertAiProvider,
-  type AiProviderType,
-} from './server/appStore.ts';
-import { assertAiBaseUrlAllowed, getActiveAiStatus, runStructuredAiWithConfig } from './server/aiProvider.ts';
 import { localGuard } from './server/localGuard.ts';
-import { stopRunningTests } from './server/gitMerge.ts';
 import { registerProjectRoutes, type ProjectRouteDeps } from './server/projectRoutes.ts';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -24,27 +13,6 @@ const __dirname = path.dirname(__filename);
 const PORT = Number(process.env['PORT']) || 3000;
 // Loopback by default: only this machine can reach the server.
 const HOST = process.env['HOST']?.trim() || '127.0.0.1';
-
-const VALID_PROVIDERS = new Set<AiProviderType>(['gemini', 'openai', 'anthropic', 'openai_compatible']);
-
-function clampString(value: unknown, maxLen: number): string {
-  if (typeof value !== 'string') return '';
-  return value.trim().slice(0, maxLen);
-}
-
-function handleApiError(res: express.Response, err: unknown, fallbackMsg: string): void {
-  const statusCandidate =
-    typeof err === 'object' && err !== null && 'status' in err
-      ? Number((err as { status?: number }).status)
-      : 500;
-  const status =
-    Number.isFinite(statusCandidate) && statusCandidate >= 400 && statusCandidate < 600
-      ? statusCandidate
-      : 500;
-  const message = err instanceof Error ? err.message : fallbackMsg;
-  console.error('[MergeFalcon API error]', status, message);
-  res.status(status).json({ error: message || fallbackMsg });
-}
 
 export async function createApp(
   options: { frontend?: boolean; projectDeps?: ProjectRouteDeps } = {}
@@ -56,172 +24,11 @@ export async function createApp(
   app.use(localGuard);
 
   app.get('/api/health', (_req, res) => {
-    const aiStatus = getActiveAiStatus();
-    res.json({
-      ok: true,
-      aiConfigured: aiStatus.configured,
-      aiProvider: aiStatus.provider,
-      aiModel: aiStatus.model,
-      encryptionKeyConfigured: isEncryptionKeyConfigured(),
-    });
+    res.json({ ok: true });
   });
 
-  // --- Projects: dashboard, playbook configuration and the automated git merge ---
+  // Projects, the GitHub sign-in, and creating and merging pull requests.
   registerProjectRoutes(app, options.projectDeps);
-
-  // --- Dynamic AI Provider Settings (Keys encrypted & stored in SQLite DB) ---
-  app.get('/api/ai-settings', (_req, res) => {
-    res.json({
-      providers: listAiProvidersPublic(),
-      active: getActiveAiStatus(),
-      encryptionKeyConfigured: isEncryptionKeyConfigured(),
-    });
-  });
-
-  app.post('/api/ai-settings', async (req, res) => {
-    try {
-      const providerRaw = String(req.body?.provider ?? '') as AiProviderType;
-      if (!VALID_PROVIDERS.has(providerRaw)) {
-        res.status(400).json({ error: 'Please select a valid AI provider.' });
-        return;
-      }
-      const label = clampString(req.body?.label, 80) || providerRaw;
-      const model = clampString(req.body?.model, 120);
-      const apiKey = typeof req.body?.apiKey === 'string' ? req.body.apiKey.trim().slice(0, 500) : '';
-      const rawBaseUrl = clampString(req.body?.baseUrl, 240);
-      const baseUrl =
-        providerRaw === 'openai_compatible' ? await assertAiBaseUrlAllowed(rawBaseUrl) : '';
-      const isActive = req.body?.isActive !== false;
-
-      if (!model) {
-        res.status(400).json({ error: 'Model name is required.' });
-        return;
-      }
-      if (providerRaw === 'openai_compatible' && !baseUrl) {
-        res.status(400).json({ error: 'Base URL is required for OpenAI-compatible providers.' });
-        return;
-      }
-
-      const saved = upsertAiProvider({
-        provider: providerRaw,
-        label,
-        model,
-        baseUrl,
-        apiKey,
-        isActive,
-      });
-
-
-      res.status(201).json({
-        provider: saved,
-        active: getActiveAiStatus(),
-      });
-    } catch (err) {
-      handleApiError(res, err, 'Failed to save AI provider configuration.');
-    }
-  });
-
-  app.put('/api/ai-settings/:id', async (req, res) => {
-    try {
-      const id = clampString(req.params.id, 60);
-      const providerRaw = String(req.body?.provider ?? '') as AiProviderType;
-      if (!VALID_PROVIDERS.has(providerRaw)) {
-        res.status(400).json({ error: 'Please select a valid AI provider.' });
-        return;
-      }
-      const label = clampString(req.body?.label, 80) || providerRaw;
-      const model = clampString(req.body?.model, 120);
-      const apiKey = typeof req.body?.apiKey === 'string' ? req.body.apiKey.trim().slice(0, 500) : '';
-      const rawBaseUrl = clampString(req.body?.baseUrl, 240);
-      const baseUrl =
-        providerRaw === 'openai_compatible' ? await assertAiBaseUrlAllowed(rawBaseUrl) : '';
-      const isActive = Boolean(req.body?.isActive);
-
-      if (!model) {
-        res.status(400).json({ error: 'Model name is required.' });
-        return;
-      }
-      if (providerRaw === 'openai_compatible' && !baseUrl) {
-        res.status(400).json({ error: 'Base URL is required for OpenAI-compatible providers.' });
-        return;
-      }
-
-      const saved = upsertAiProvider({
-        id,
-        provider: providerRaw,
-        label,
-        model,
-        baseUrl,
-        apiKey: apiKey || undefined,
-        isActive,
-      });
-
-      res.json({
-        provider: saved,
-        active: getActiveAiStatus(),
-      });
-    } catch (err) {
-      handleApiError(res, err, 'Failed to update AI provider configuration.');
-    }
-  });
-
-  app.post('/api/ai-settings/:id/activate', (req, res) => {
-    const id = clampString(req.params.id, 60);
-    const updated = activateAiProvider(id);
-    if (!updated) {
-      res.status(404).json({ error: 'AI provider configuration not found.' });
-      return;
-    }
-    res.json({
-      provider: updated,
-      active: getActiveAiStatus(),
-    });
-  });
-
-  app.post('/api/ai-settings/:id/test', async (req, res) => {
-    try {
-      const id = clampString(req.params.id, 60);
-      const cfg = getAiProviderInternalById(id);
-      if (!cfg) {
-        res.status(404).json({ error: 'AI provider configuration not found.' });
-        return;
-      }
-      const start = performance.now();
-      const result = await runStructuredAiWithConfig(
-        cfg,
-        'Respond strictly with a JSON object confirming connectivity.',
-        'Return {"status":"ok","message":"connected"}',
-        {
-          type: 'object',
-          properties: {
-            status: { type: 'string' },
-            message: { type: 'string' },
-          },
-          required: ['status', 'message'],
-        }
-      );
-      const latencyMs = Math.round(performance.now() - start);
-      res.json({
-        ok: true,
-        provider: cfg.provider,
-        model: cfg.model,
-        latencyMs,
-        response: result,
-      });
-    } catch (err) {
-      handleApiError(res, err, 'Connection test failed.');
-    }
-  });
-
-  app.delete('/api/ai-settings/:id', (req, res) => {
-    const id = clampString(req.params.id, 60);
-    const deleted = deleteAiProvider(id);
-    if (!deleted) {
-      res.status(404).json({ error: 'AI provider configuration not found.' });
-      return;
-    }
-    res.json({ ok: true, active: getActiveAiStatus() });
-  });
 
   // Unknown API paths are a 404, never the app's HTML page.
   app.use((req, res, next) => {
@@ -251,10 +58,12 @@ export async function createApp(
   if (!isProd) {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
+      // Tests use their own: sharing it breaks an app that is running (its page stays blank).
+      cacheDir: process.env['MERGEFALCON_VITE_CACHE'] || 'node_modules/.vite',
       server: {
         middlewareMode: true,
         // Only the frontend's own files. Vite would otherwise serve the whole project folder,
-        // including data/ (the database and the saved GitHub session), and to any localhost page.
+        // including data/ (the database), and to any localhost page.
         cors: false,
         fs: { strict: true, allow: ['src', 'public', 'node_modules', 'index.html'].map((p) => path.join(__dirname, p)) },
         // Live-reload socket on this machine only (Vite would otherwise listen on every interface).
@@ -289,13 +98,6 @@ async function startServer(): Promise<void> {
     server.listen(PORT, HOST, resolve);
   });
   app = await createApp();
-  // Test commands run in their own process group, so Ctrl+C doesn't reach them by itself.
-  for (const name of ['SIGINT', 'SIGTERM', 'SIGHUP'] as const) {
-    process.once(name, () => {
-      stopRunningTests();
-      process.exit(0);
-    });
-  }
   console.log(`MergeFalcon is running on this machine only: http://localhost:${PORT}`);
 }
 

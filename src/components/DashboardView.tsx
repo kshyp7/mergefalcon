@@ -9,6 +9,8 @@ import { Modal, inputClass, labelClass, primaryButtonClass, secondaryButtonClass
 
 interface DashboardViewProps {
   onOpenProject: (id: string) => void;
+  /** null while it is being checked. */
+  signedIn: boolean | null;
 }
 
 const MAX_THREADS = 30;
@@ -17,7 +19,7 @@ const MAX_THREADS = 30;
  * Every project is a rope: one thread per environment branch of each repository. The ropes hang
  * through the headline, run down the gutter, and each one leaves it at its own project.
  */
-export function DashboardView({ onOpenProject }: DashboardViewProps) {
+export function DashboardView({ onOpenProject, signedIn }: DashboardViewProps) {
   const [projects, setProjects] = useState<Project[] | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
@@ -65,12 +67,19 @@ export function DashboardView({ onOpenProject }: DashboardViewProps) {
         <div className="relative w-fit max-w-xl rounded-[22px] bg-panel p-6 sm:p-7 space-y-5">
           <p className="text-lg">
             {list.length === 0
-              ? 'Point MergeFalcon at a folder with one or more git repositories. It merges their pull requests, untangles conflicts with AI, and waits for your yes.'
+              ? 'A project is a group of your GitHub repositories. Create and merge their pull requests in one go, and see at once which ones have conflicts.'
               : `Each thread is a branch you merge into, across ${plural(repos, 'repository', 'repositories')}. Pull a ring to open its project.`}
           </p>
-          <button type="button" onClick={() => setCreating(true)} aria-label="Create project" className="btn">
-            New project
-          </button>
+          <div className="flex flex-wrap gap-3">
+            {signedIn === false && (
+              <a href="#/settings" className="btn">
+                Sign in to GitHub first
+              </a>
+            )}
+            <button type="button" onClick={() => setCreating(true)} aria-label="Create project" className={`btn ${signedIn === false ? 'btn-quiet' : ''}`}>
+              New project
+            </button>
+          </div>
         </div>
       </section>
 
@@ -102,9 +111,8 @@ function ProjectRow({ project: p, index, all, onOpen }: { project: Project; inde
   const lanes = Math.max(0, Math.min(all.length, MAX_THREADS) - 1);
   const lane = (n: number) => `calc(var(--lane) * ${n * Math.min(1, 6 / Math.max(1, lanes))})`;
   const facts = [
-    p.repositories.length > 0 && { k: 'Repositories', v: p.repositories.map((r) => (r === '.' ? p.name : r)).join(', ') },
+    p.repositories.length > 0 && { k: 'Repositories', v: p.repositories.join(', ') },
     p.branches.length > 0 && { k: 'Merges into', v: p.branches.join(', ') },
-    p.team.length > 0 && { k: 'People', v: p.team.map((m) => m.name.split(' ')[0]).join(', ') },
   ].filter((f) => f !== false);
   return (
     <li className="relative grid grid-cols-[auto_minmax(0,1fr)] gap-x-6 sm:gap-x-12 pb-6 [--lane:12px] sm:[--lane:26px]" style={{ paddingLeft: lane(lanes) }}>
@@ -136,9 +144,7 @@ function ProjectRow({ project: p, index, all, onOpen }: { project: Project; inde
         </h2>
         <p className="text-lg">
           {ready ? (
-            <>
-              Ready to merge{p.techStack && <span className="text-soft"> · {p.techStack}</span>}
-            </>
+            'Ready to merge'
           ) : (
             <>Still needs {sentenceList(p.missing.map((m) => m.toLowerCase().replace('at least one ', 'a ').replace('a environment', 'an environment')))}</>
           )}
@@ -158,20 +164,19 @@ function ProjectRow({ project: p, index, all, onOpen }: { project: Project; inde
 
 function CreateProjectDialog({ onClose, onCreated }: { onClose: () => void; onCreated: (p: Project) => void }) {
   const [name, setName] = useState('');
-  const [path, setPath] = useState('');
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const submit = async (e: FormEvent) => {
     e.preventDefault();
-    if (!name.trim() || !path.trim()) {
-      setError('Both fields are required.');
+    if (!name.trim()) {
+      setError('Give the project a name.');
       return;
     }
     setSaving(true);
     setError(null);
     try {
-      const data = await api<{ project: Project }>('/api/projects', { method: 'POST', body: { name, path } });
+      const data = await api<{ project: Project }>('/api/projects', { method: 'POST', body: { name } });
       onCreated(data.project);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not create the project.');
@@ -188,23 +193,7 @@ function CreateProjectDialog({ onClose, onCreated }: { onClose: () => void; onCr
           </label>
           <input id="project-name" className={inputClass} value={name} onChange={(e) => setName(e.target.value)} required maxLength={100} placeholder="Customer portal" />
         </div>
-        <div>
-          <label htmlFor="project-path" className={labelClass}>
-            Project path <span className="text-act">*</span>
-          </label>
-          <input
-            id="project-path"
-            className={`${inputClass} font-mono`}
-            value={path}
-            onChange={(e) => setPath(e.target.value)}
-            required
-            placeholder="/Users/you/code/customer-portal"
-            aria-describedby="project-path-hint"
-          />
-          <p id="project-path-hint" className="mt-2 text-sm text-soft">
-            Full path to the folder on this machine. It can be one git repository or a folder holding several.
-          </p>
-        </div>
+        <p className="text-sm text-soft">Next you choose its GitHub repositories and the branches you merge into.</p>
         {error && (
           <p role="alert" className="text-sm text-bad">
             {error}
