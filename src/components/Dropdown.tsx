@@ -2,7 +2,7 @@
  * MergeFalcon's own dropdowns, so they look and work the same in every browser:
  * Select (one), MultiSelect (several) and Suggest (a text box with suggestions).
  */
-import { useEffect, useId, useRef, useState, type InputHTMLAttributes, type KeyboardEvent, type ReactNode } from 'react';
+import { useEffect, useId, useRef, useState, type InputHTMLAttributes, type ClipboardEvent, type KeyboardEvent, type ReactNode } from 'react';
 import { Check, ChevronDown, Loader2 } from 'lucide-react';
 
 export interface Option {
@@ -183,17 +183,20 @@ export function Select({ id, label, options, value, onChange, placeholder = 'Sel
   );
 }
 
-/** Several options, kept in the order they were ticked. With `search`, a name that is not in the list can be typed too. */
-export function MultiSelect({ id, label, options, value, onChange, placeholder = 'Select one or more…', mono, describedBy, search, loading = false }: TriggerProps & {
+/** Several options, kept in the order they were ticked. With `search`, a name that is not in the list can be typed too, and with `readList` several can be pasted at once. */
+export function MultiSelect({ id, label, options, value, onChange, placeholder = 'Select one or more…', mono, describedBy, search, readList, loading = false }: TriggerProps & {
   value: string[];
   onChange: (value: string[]) => void;
   /** Placeholder of the search box; no search box without it. */
   search?: string;
+  /** Reads a pasted list. Text that holds no list is pasted into the search box as usual. */
+  readList?: (text: string) => { names: string[]; skipped: string[] };
   loading?: boolean;
 }) {
   const p = usePopup();
   const listId = `${id}-list`;
   const [text, setText] = useState('');
+  const [pasted, setPasted] = useState('');
   const button = useRef<HTMLButtonElement>(null);
   const wanted = text.trim();
   // Ticked names that were typed by hand stay in the list, so they can be unticked.
@@ -203,6 +206,7 @@ export function MultiSelect({ id, label, options, value, onChange, placeholder =
   if (search && !loading && wanted && !/\s/.test(wanted) && !all.some((o) => o.value === wanted)) shown.push({ value: wanted, label: `Use "${wanted}"` });
 
   const toggle = (o: Option) => {
+    setPasted('');
     onChange(value.includes(o.value) ? value.filter((v) => v !== o.value) : [...value, o.value]);
     if (text) {
       setText(''); // ready to look for the next one
@@ -211,7 +215,22 @@ export function MultiSelect({ id, label, options, value, onChange, placeholder =
   };
   const open = () => {
     setText('');
+    setPasted('');
     p.show(search ? -1 : 0);
+  };
+  const onPaste = (e: ClipboardEvent) => {
+    const list = readList?.(e.clipboardData.getData('text'));
+    if (!list?.names.length || list.names.length + list.skipped.length < 2) return;
+    e.preventDefault();
+    const fresh = list.names.filter((n) => !value.includes(n));
+    const had = list.names.length - fresh.length;
+    if (fresh.length) onChange([...value, ...fresh]);
+    open();
+    setPasted([
+      `${fresh.length} added.`,
+      had > 0 && `${had} already ticked.`,
+      list.skipped.length > 0 && `Not a branch name: ${list.skipped.slice(0, 3).map((s) => `"${s.length > 40 ? `${s.slice(0, 40)}…` : s}"`).join(', ')}${list.skipped.length > 3 ? ` and ${list.skipped.length - 3} more` : ''}.`,
+    ].filter(Boolean).join(' '));
   };
   const close = () => {
     p.setOpen(false);
@@ -247,7 +266,7 @@ export function MultiSelect({ id, label, options, value, onChange, placeholder =
   const activeId = p.open && p.active >= 0 && shown[p.active] ? `${listId}-${p.active}` : undefined;
   const names = value.map((v) => labelOf(options.find((o) => o.value === v) ?? { value: v }));
   return (
-    <div ref={p.box} className="relative" onKeyDown={onKey}>
+    <div ref={p.box} className="relative" onKeyDown={onKey} onPaste={onPaste}>
       <button
         ref={button}
         type="button"
@@ -289,6 +308,9 @@ export function MultiSelect({ id, label, options, value, onChange, placeholder =
                 autoComplete="off"
                 spellCheck={false}
               />
+              <p role="status" className={pasted ? 'px-1.5 pt-2 font-sans text-sm [overflow-wrap:anywhere]' : 'sr-only'}>
+                {pasted}
+              </p>
             </div>
           )}
           {loading && (
@@ -305,7 +327,10 @@ export function MultiSelect({ id, label, options, value, onChange, placeholder =
               </button>
             )}
             {value.length > 0 && (
-              <button type="button" className="see" onClick={() => onChange([])}>
+              <button type="button" className="see" onClick={() => {
+                setPasted('');
+                onChange([]);
+              }}>
                 Clear
               </button>
             )}

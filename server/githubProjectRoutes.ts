@@ -1,19 +1,12 @@
 /** Routes that work with GitHub: pick repositories, see branches and open pull requests, and create or merge pull requests. */
 import type express from 'express';
+import { isValidBranchName } from '../src/lib/branchNames.ts';
 import { createPullRequest, guarded, mergePullRequest, newResult, type GithubApi, type RunContext } from './githubRuns.ts';
 import { saveMergeRun, type MergeRun, type MergeStep, type Project, type RunKind } from './projectStore.ts';
 
 const MAX_ITEMS = 30;
 
 export const isRepositoryName = (name: string): boolean => /^[A-Za-z0-9][A-Za-z0-9-]*\/(?!\.{1,2}$)[\w.-]+$/.test(name);
-
-/** Letters of any language and the punctuation git allows, except what is special to a shell. */
-export function isValidBranchName(branch: string): boolean {
-  if (!branch || branch.length > 200) return false;
-  if (branch.startsWith('-') || branch.endsWith('.') || branch.includes('..') || branch === '@') return false;
-  if (branch.split('/').some((part) => !part || part.startsWith('.') || part.endsWith('.lock'))) return false;
-  return /^[\p{L}\p{M}\p{N}._/#+@=%-]+$/u.test(branch);
-}
 
 type LogFor = (repo: string) => (level: MergeStep['level'], message: string) => void;
 

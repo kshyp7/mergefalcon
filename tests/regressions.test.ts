@@ -14,7 +14,7 @@ before(async () => {
 after(() => srv.close());
 
 test('branch names git accepts are accepted; unsafe ones are not', async () => {
-  const { isValidBranchName } = await import('../server/githubProjectRoutes.ts');
+  const { isValidBranchName } = await import('../src/lib/branchNames.ts');
   for (const b of ['main', 'feature/#12', 'fix+x', 'user@home', 'feature/ü', 'release-1.2_x']) assert.equal(isValidBranchName(b), true, b);
   for (const b of ['', '-x', '--force', '/a', 'a/', 'a//b', 'a..b', 'a@{1}', '@', 'a.lock', 'a.lock/b', '.a', 'a/.b', 'a.', 'a b', 'a:b', 'a~1', 'a^', 'a?', 'a*', 'a[b', 'a\\b', 'a;b', 'a$(b)', 'a`b`', 'a"b', "a'b", 'a\nb', 'x'.repeat(201)]) {
     assert.equal(isValidBranchName(b), false, JSON.stringify(b));

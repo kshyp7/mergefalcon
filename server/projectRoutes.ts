@@ -1,8 +1,9 @@
 /** Projects, the GitHub sign-in, and the runs: starting, following and cancelling them. */
 import crypto from 'node:crypto';
 import type express from 'express';
+import { isValidBranchName } from '../src/lib/branchNames.ts';
 import { cancelGithubLogin, ghGithub, githubLoginStatus, githubLogout, startGithubLogin, type GithubLoginStatus } from './githubCli.ts';
-import { isRepositoryName, isValidBranchName, registerGithubProjectRoutes } from './githubProjectRoutes.ts';
+import { isRepositoryName, registerGithubProjectRoutes } from './githubProjectRoutes.ts';
 import type { GithubApi } from './githubRuns.ts';
 import {
   createProject,

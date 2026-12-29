@@ -74,6 +74,7 @@ Tick one or more **repositories**, **source branches** and **target branches**. 
 - The list shows every pull request before it is created. Remove the ones you don't want.
 - A branch that a repository doesn't have is left out for that repository.
 - If the same pull request is already open, it is used again.
+- **Have a list of branches?** Paste it into **Source branches**: one name per line, or separated by commas. Bullets and `origin/` are ignored.
 - **Add another group** is for a different combination. You can create up to 20 pull requests at a time.
 
 **Create and merge** works the same way, and asks you to confirm before it starts.

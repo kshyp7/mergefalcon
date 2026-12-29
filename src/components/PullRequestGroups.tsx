@@ -1,6 +1,7 @@
 /** Choosing the pull requests to create: groups of repositories, source and target branches, and the list they make. */
 import { useMemo, useState } from 'react';
 import { Plus, Trash2, X } from 'lucide-react';
+import { parseBranchList } from '../lib/branchNames.ts';
 import { plural, sentenceList } from '../lib/format.ts';
 import { MAX_PULL_REQUESTS, expandGroups, groupsProblem, type Group } from '../lib/pullRequests.ts';
 import type { Project } from '../lib/types.ts';
@@ -72,7 +73,7 @@ export function PullRequestGroups({ project, state, branches, byRepository, load
               </div>
               <div className="min-w-0">
                 <label htmlFor={`sources-${g.key}`} className={labelClass}>
-                  Source branches
+                  Source branches <span className="font-normal text-soft">· you can paste a list</span>
                 </label>
                 <MultiSelect
                   id={`sources-${g.key}`}
@@ -80,7 +81,8 @@ export function PullRequestGroups({ project, state, branches, byRepository, load
                   options={branchesOf(g).map((b) => ({ value: b }))}
                   value={g.sources}
                   onChange={(sources) => update(g.key, { sources })}
-                  search="Search or type a branch"
+                  search="Search or paste names"
+                  readList={(text) => parseBranchList(text, branchesOf(g))}
                   loading={loading}
                   mono
                 />
